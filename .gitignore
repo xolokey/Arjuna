@@ -1,9 +1,22 @@
+# Python
 .venv/
 __pycache__/
 *.pyc
-.env
-*.db
 .pytest_cache/
+
+# Secrets (keys, database URL, session secret) - never commit
+.env
+
+# Local databases (SQLite fallback + its write-ahead files)
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Node / build output
 node_modules/
-.screenshots/
 dist/
+*.tsbuildinfo
+
+# Local artefacts
+.screenshots/
