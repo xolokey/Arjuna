@@ -18,7 +18,7 @@ from .auth import COOKIE, STAFF_ROLES, Principal, SessionSigner, demo_accounts, 
 from .bus import EventBus
 from .config import Settings, get_settings
 from .domain import Decision, FeedEvent, FeedKind, IncidentState
-from .feeds.scenarios import SCENARIOS, run_scenario
+from .feeds.scenarios import run_scenario, scenarios_for
 from .feeds.weather import WeatherPoller
 from .llm.client import build_comms_llm, build_llm
 from .orchestrator import DecisionError, Orchestrator
@@ -50,16 +50,19 @@ def _safe(err: Exception) -> str:
 
 
 def open_persistence(s: Settings):
-    """PostgreSQL when configured and reachable, otherwise the local SQLite fallback."""
-    if s.database_url:
+    """Supabase (the app's database) when configured and reachable, otherwise the local SQLite fallback
+    with the built-in demo world."""
+    if s.data_source == "supabase":
+        if not s.database_url:
+            return Persistence(s.db_path, reason="DATABASE_URL not set: running on the built-in demo world")
         try:
-            from .db.pg import PgPersistence
-            return PgPersistence(s.database_url, s.db_connect_timeout_s)
-        except Exception as e:  # unreachable / bad credentials / no IPv6 route ...
+            from .db.pg_public import SupabasePersistence
+            return SupabasePersistence(s.database_url, s.db_connect_timeout_s, s.operator_map())
+        except Exception as e:  # unreachable / bad credentials / no IPv4 route ...
             reason = _safe(e)
-            log.error("PostgreSQL unavailable, using SQLite fallback: %s", reason)
-            return Persistence(s.db_path, reason=reason)
-    return Persistence(s.db_path, reason="DATABASE_URL not set")
+            log.error("Supabase unavailable, running on the built-in demo world with SQLite: %s", reason)
+            return Persistence(s.db_path, reason=f"Supabase unavailable: {reason}")
+    return Persistence(s.db_path, reason=None)
 
 
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
@@ -67,11 +70,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        store = OpsStore(s.resolved_ops_date(), s.seed)
-        bus = EventBus()
         db = open_persistence(s)
-        if hasattr(db, "ensure_seeded"):
-            db.ensure_seeded(store)
+        loader = None
+        if hasattr(db, "load_reference"):
+            db.ensure_baseline()
+            loader = db.load_reference
+        store = OpsStore(s.resolved_ops_date(), s.seed, loader=loader)
+        bus = EventBus()
         orch = Orchestrator(store, bus, build_llm(s), db, s, comms_llm=build_comms_llm(s))
         if db.load_into(store, orch):
             log.info("resumed the current run from %s", db.backend)
@@ -146,8 +151,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(401, "Incorrect email or password")
         if not u["role"]:
             raise HTTPException(403, "This account has no role yet. Ask an administrator.")
-        p = Principal(kind=kind_for_role(u["role"]), name=u["name"], user_id=u["user_id"], staff_id=u["staff_id"],
-                      email=u["email"], role=u["role"], station=u["station"])
+        p = Principal(kind=u.get("kind") or kind_for_role(u["role"]), name=u["name"], user_id=u["user_id"],
+                      staff_id=u["staff_id"], email=u["email"], role=u["role"], station=u["station"],
+                      passenger_id=u.get("passenger_id"))
         db.touch_login(u["user_id"])
         set_session(response, p)
         return {"user": p.public()}
@@ -181,13 +187,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         st = request.app.state.store
         shown = {("ground_transport", "MAN"), ("customer_service", "LON"), ("crew_scheduling", None),
                  ("hub_control", "LON")}
-        staff = [{k: a[k] for k in ("email", "name", "role", "station")}
-                 for a in demo_accounts(sorted(st.cities))
-                 if a["role"] in ("controller", "technician") or (a["role"], a["station"]) in shown]
+        db = request.app.state.db
+        staff = db.demo_accounts() if hasattr(db, "demo_accounts") else [
+            {k: a[k] for k in ("email", "name", "role", "station")} for a in demo_accounts(sorted(st.cities))
+            if a["role"] in ("controller", "technician") or (a["role"], a["station"]) in shown]
+        corridor = "BHM-CRE" if st.refs is not None else "SEG-WC1"
         # Sample travellers on the London-Manchester rail corridor (hit by the main demo scenario).
         trav: list[dict] = []
         for b in st.bookings.values():
-            if any("SEG-WC1" in st.services[x].segments for x in b.legs):
+            if any(corridor in st.services[x].segments for x in b.legs):
                 p = st.passengers[b.passenger_id]
                 if not any(t["language"] == p.language for t in trav):
                     trav.append({"booking_ref": b.id, "surname": p.name.split()[-1], "name": p.name,
@@ -257,12 +265,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {"accepted": ev.id}
 
     @app.get("/scenarios", dependencies=[controller_only])
-    async def scenarios():
-        return [{"name": k, "description": v[0]} for k, v in SCENARIOS.items()]
+    async def scenarios(request: Request):
+        return [{"name": k, "description": v[0]} for k, v in scenarios_for(request.app.state.store).items()]
 
     @app.post("/scenarios/{name}/run", status_code=202, dependencies=[controller_only])
     async def run(request: Request, name: str, speed: float = Query(1.0, gt=0, le=100), wait: bool = False):
-        if name not in SCENARIOS:
+        if name not in scenarios_for(request.app.state.store):
             raise HTTPException(404, f"unknown scenario {name}")
         o = orch(request)
         task = asyncio.create_task(run_scenario(name, request.app.state.store, o.submit, speed))
@@ -338,7 +346,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(404, "incident not found")
         except DecisionError as e:
             raise HTTPException(409, str(e))
-        request.app.state.db.record_decision(incident_id, version, d, p.staff_id)
+        request.app.state.db.record_decision(incident_id, version, d, p)
         return _summary(inc)
 
     @app.get("/incidents/{incident_id}/audit", dependencies=[controller_only])

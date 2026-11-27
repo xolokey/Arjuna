@@ -124,7 +124,7 @@ export interface Offer {
 export interface Service {
   id: string; mode: string; operator: string; origin: string; destination: string;
   sched_dep: string; sched_arr: string; est_dep: string; est_arr: string; capacity: number;
-  booked: number; status: string;
+  booked: number; status: string; origin_loc?: string | null; destination_loc?: string | null; operator_name?: string | null;
 }
 
 export interface Traveller {

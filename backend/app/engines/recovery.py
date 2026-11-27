@@ -23,7 +23,7 @@ from ..domain import (
     ActionType, ConfidenceBreakdown, DisruptionAssessment, ImpactReport, Mode,
     OptionMetrics, PlanAction, RecoveryOption, Service, WorkOrder, new_id,
 )
-from ..seed import MCT_MIN, ROAD_MIN
+from ..seed import MCT_MIN
 from ..store import OpsStore
 from .impact import Effect, eff_times
 
@@ -235,7 +235,7 @@ def _try_assign(ctx: RecoveryContext, plan: Plan, party: Party, allow: Callable[
 
 
 def _try_coach(ctx: RecoveryContext, plan: Plan, party: Party) -> bool:
-    road = ROAD_MIN.get(frozenset({party.from_loc, party.to_loc}))
+    road = ctx.store.road_min.get(frozenset({party.from_loc, party.to_loc}))
     if road is None or road > MAX_COACH_ROAD_MIN:
         return False
     earliest = max(party.available_at, ctx.now + timedelta(minutes=COACH_MOBILISE_MIN))
@@ -340,7 +340,7 @@ def strategy_c(ctx: RecoveryContext, plan: Plan, parties: list[Party]) -> None:
                 # Coach only if it beats waiting for the own network by > 1h.
                 own = find_itineraries(ctx, p.from_loc, p.to_loc, p.available_at, p.size,
                                        plan.inventory, _own_allow(p), limit=1)
-                road = ROAD_MIN.get(frozenset({p.from_loc, p.to_loc}))
+                road = ctx.store.road_min.get(frozenset({p.from_loc, p.to_loc}))
                 coach_arr = (max(p.available_at, ctx.now + timedelta(minutes=COACH_MOBILISE_MIN))
                              + timedelta(minutes=road + 30)) if road else None
                 if coach_arr and (not own or own[0][2] > coach_arr + timedelta(hours=1)):

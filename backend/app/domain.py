@@ -52,6 +52,10 @@ class Service(BaseModel):
     status: Literal["scheduled", "delayed", "cancelled", "departed", "arrived"] = "scheduled"
     segments: list[str] = Field(default_factory=list)   # rail track segments / runway ids used
     tail_or_unit: Optional[str] = None
+    # Real airport/station and operator name when loaded from the database (origin/destination are cities).
+    origin_loc: Optional[str] = None
+    destination_loc: Optional[str] = None
+    operator_name: Optional[str] = None
 
     @property
     def seats_free(self) -> int:

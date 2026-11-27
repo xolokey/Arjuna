@@ -69,6 +69,19 @@ class Settings(BaseSettings):
     # is IPv6-only. If unset or unreachable, the app falls back to the local SQLite file below.
     database_url: Optional[str] = None
     db_connect_timeout_s: int = 8
+    # "supabase": the network, people and all operational data live in the Supabase `public` schema.
+    # "generated": the built-in demo world (offline development and unit tests).
+    data_source: Literal["supabase", "generated"] = "generated"
+    # How the engines treat each operator in the database: own airline, partner airline(s), rail.
+    own_airline: str = "SkyLink"
+    partner_airlines: str = "NorthStar Air"
+    rail_operators: str = "Pennine Rail"
+
+    def operator_map(self) -> dict[str, str]:
+        m = {self.own_airline: "AX"}
+        m.update({p.strip(): "PZ" for p in self.partner_airlines.split(",") if p.strip()})
+        m.update({p.strip(): "RL" for p in self.rail_operators.split(",") if p.strip()})
+        return m
     db_path: str = "orchestrator.db"
 
     # --- Authentication -------------------------------------------------

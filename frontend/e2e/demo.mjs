@@ -10,7 +10,17 @@ const API = process.env.API_URL ?? "http://localhost:8000";
 const SHOTS = process.env.E2E_SHOTS ?? new URL("../../.screenshots/e2e", import.meta.url).pathname;
 const CHROME = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
 const AI_WAIT_MS = 45_000;
-const PASSWORD = process.env.DEMO_PASSWORD ?? "demo1234";
+// Real accounts from the database's users table, listed by the app for the login screen.
+const demo = await (await fetch((process.env.API_URL ?? "http://localhost:8000") + "/auth/demo-accounts")).json();
+const PASSWORD = process.env.DEMO_PASSWORD ?? demo.password;
+const account = (role, station) => {
+  const a = demo.staff.find((x) => x.role === role && (!station || x.station === station));
+  if (!a) throw new Error(`no demo account for ${role}@${station}`);
+  return a.email;
+};
+const CONTROLLER = account("controller");
+const STAFF = account("ground_staff", "MAN");          // passenger service at Manchester (queue customer_service @ MAN)
+const ENGINEER = account("engineer");
 mkdirSync(SHOTS, { recursive: true });
 
 const t0 = Date.now();
@@ -37,7 +47,7 @@ const api = async (path, init) => {
 };
 async function apiLogin() {
   const r = await fetch(API + "/auth/login", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "controller@demo.local", password: PASSWORD }) });
+    body: JSON.stringify({ email: CONTROLLER, password: PASSWORD }) });
   if (!r.ok) throw new Error(`API login failed: HTTP ${r.status} ${await r.text()}`);
   apiCookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 }
@@ -76,7 +86,7 @@ try {
   await step("Controller signs in on the login page", async () => {
     await admin.goto(UI + "/admin");                     // protected: redirects to the login page
     await admin.waitForURL(/\/login/);
-    await admin.getByLabel("Email").fill("controller@demo.local");
+    await admin.getByLabel("Email").fill(CONTROLLER);
     await admin.getByLabel("Password").fill(PASSWORD);
     await admin.getByRole("button", { name: "Sign in", exact: true }).click();
     await admin.waitForURL(/\/admin/, { timeout: 8000 });
@@ -93,22 +103,22 @@ try {
     if (incs.length) throw new Error(`${incs.length} incidents left after reset`);
   });
 
-  await step("Staff tab (coach coordinator @ MAN) open before anything happens", async () => {
-    await signIn(staffCtx, "ground_transport.man@demo.local");
+  await step("Staff tab (ground staff @ Manchester) open before anything happens", async () => {
+    await signIn(staffCtx, STAFF);
     staff = await page("staff", staffCtx);
     await staff.goto(UI + "/staff");
     await staff.getByText("No tasks for").waitFor({ timeout: 5000 });
   });
 
-  await step("Run rail_signal_failure from the simulator", async () => {
-    await admin.locator("li", { hasText: "rail_signal_failure" }).getByRole("button", { name: "Run" }).click();
+  await step("Run signal_fault_bhm_cre (SIG-204) from the simulator", async () => {
+    await admin.locator("li", { hasText: "signal_fault_bhm_cre" }).getByRole("button", { name: "Run" }).click();
     await admin.getByText("plan.proposed").first().waitFor({ timeout: 10_000 });
   });
 
   await step("Board shows the incident awaiting decision; open it", async () => {
     await admin.goto(UI + "/admin");
     await admin.getByText("Needs your decision").waitFor({ timeout: 5000 });
-    await admin.locator("a", { hasText: "Rail SEG-WC1" }).first().click();
+    await admin.locator("a", { hasText: "Rail BHM-CRE" }).first().click();
     railId = admin.url().split("/").pop();
     await admin.getByRole("button", { name: /Approve & execute/ }).waitFor({ timeout: 5000 });
   });
@@ -126,15 +136,15 @@ try {
     await shot(admin, "02-rail-execution.png", true);
   });
 
-  await step("Staff tab receives the coach task live (no reload) and acknowledges it", async () => {
-    await staff.getByText(/Dispatch .* coach/).first().waitFor({ timeout: 8000 });
+  await step("Staff tab receives its rebooking task live (no reload) and acknowledges it", async () => {
+    await staff.getByText(/Reroute partner|Rebook|Bus bridge/).first().waitFor({ timeout: 8000 });
     await shot(staff, "03-staff-live.png");
     await staff.getByRole("button", { name: "Acknowledge" }).first().click();
     await staff.getByText("acknowledged").first().waitFor({ timeout: 5000 });
   });
 
   await step("Technician reports a longer repair: system re-plans to v2", async () => {
-    await signIn(techCtx, "technician@demo.local");
+    await signIn(techCtx, ENGINEER);
     const tech = await page("technician", techCtx);
     await tech.goto(UI + "/staff/technician");
     await tech.getByRole("button", { name: "Report new repair estimate" }).first().click();
@@ -183,9 +193,9 @@ try {
     await trav.close();
   });
 
-  await step("Run storm_hub: forecast stays on watch until delays corroborate it, then P1 plan", async () => {
+  await step("Run thunderstorm_lhr: forecast stays on watch until delays corroborate it, then P1 plan", async () => {
     await admin.goto(UI + "/admin/simulator");
-    await admin.locator("li", { hasText: "storm_hub" }).getByRole("button", { name: "Run" }).click();
+    await admin.locator("li", { hasText: "thunderstorm_lhr" }).getByRole("button", { name: "Run" }).click();
     await admin.getByText("incident.watch").first().waitFor({ timeout: 8000 });
     // The scenario sends the corroborating delay report ~2 s later; poll the storm incident itself.
     let storm;
@@ -215,7 +225,7 @@ try {
   });
 
   await step("Signal restored; controller resolves the rail incident; audit trail complete", async () => {
-    await api("/scenarios/rail_restored/run?speed=100&wait=true", { method: "POST" });
+    await api("/scenarios/signal_restored/run?speed=100&wait=true", { method: "POST" });
     await admin.goto(`${UI}/admin/incidents/${railId}`);
     await admin.getByRole("button", { name: "Execution" }).click();
     await admin.getByRole("button", { name: "Mark incident resolved" }).click();

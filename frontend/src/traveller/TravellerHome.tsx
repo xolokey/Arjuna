@@ -194,7 +194,7 @@ function Leg({ s }: { s: Service }) {
       <span aria-hidden="true" className={cx("grid h-10 w-10 shrink-0 place-items-center rounded-full text-lg shadow-sm ring-1",
         s.status === "cancelled" ? "bg-white text-rose-500 ring-rose-200" : "bg-white text-sky-600 ring-slate-200")}><Icon name={icon} className="h-5 w-5" /></span>
       <div className="min-w-0 flex-1 text-sm">
-        <div className="font-semibold text-slate-900"><span className="sr-only">{s.mode} </span>{s.id} · {s.origin} → {s.destination}</div>
+        <div className="font-semibold text-slate-900"><span className="sr-only">{s.mode} </span>{s.id} · {s.origin_loc ?? s.origin} → {s.destination_loc ?? s.destination}</div>
         <div className={cx(s.status === "cancelled" && "line-through", "tabular-nums text-slate-600")}>
           {hhmm(s.est_dep)} – {hhmm(s.est_arr)} UTC
           {delay > 0 && s.status !== "cancelled" && <span className="ml-1 text-amber-700">(+{mins(delay)})</span>}

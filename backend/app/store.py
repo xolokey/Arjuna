@@ -7,17 +7,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
+from typing import Any, Callable, Optional
 
 from .domain import (
     Asset, Booking, City, CrewMember, CrewPairing, Notification, Passenger,
     RebookingOffer, Service, StaffTask, WorkOrder,
 )
-from .seed import generate
+from .seed import ROAD_MIN, generate
 
 
 class OpsStore:
-    def __init__(self, ops_date: date, seed: int = 42) -> None:
+    def __init__(self, ops_date: date, seed: int = 42, loader: Optional[Callable[[], Any]] = None) -> None:
+        """loader: returns a SeedData-like object (e.g. from the database); default = generated demo world."""
         self.seed = seed
+        self.loader = loader
         self._load(ops_date, seed)
 
     def reset(self) -> None:
@@ -25,8 +28,10 @@ class OpsStore:
         self._load(self.ops_date, self.seed)
 
     def _load(self, ops_date: date, seed: int) -> None:
-        self.ops_date = ops_date
-        data = generate(ops_date, seed)
+        data = self.loader() if self.loader else generate(ops_date, seed)
+        self.ops_date = getattr(data, "ops_date", None) or ops_date
+        self.road_min: dict[frozenset, int] = getattr(data, "road_min", None) or ROAD_MIN   # coach road minutes
+        self.refs = getattr(data, "refs", None)          # database ids (None for the generated world)
         self.cities: dict[str, City] = data.cities
         self.services: dict[str, Service] = data.services
         self.passengers: dict[str, Passenger] = data.passengers

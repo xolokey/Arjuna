@@ -34,6 +34,10 @@ FAULTS: dict[str, FaultProfile] = {
     "ILS_GS_FAULT": FaultProfile("ILS glide-slope transmitter fault", "Navaids engineering",
                                  ("GS transmitter card",), 180, 360),
     "JB_HYDRAULIC": FaultProfile("Jet-bridge hydraulic failure", "Ground equipment team", ("hydraulic pump",), 60, 120),
+    "SIG-LOSS-OF-DETECTION": FaultProfile("Loss of train detection (track circuit / axle counter fault)",
+                                          "Signalling S&T team", ("track circuit receiver", "axle counter head"), 120, 240),
+    "ENGINE_CHECK": FaultProfile("Aircraft engine check failed (unscheduled maintenance)", "Line maintenance engineers",
+                                 ("borescope inspection kit",), 180, 360),
 }
 
 DEFAULT_BY_KIND = {

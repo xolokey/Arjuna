@@ -110,6 +110,9 @@ class Persistence:
     def reset_run(self, store: Any) -> None:
         pass
 
+    def after_reset(self, store: Any) -> None:
+        pass
+
     def status(self) -> dict:
         return {"backend": "sqlite-fallback", "error": self.reason}
 

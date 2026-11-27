@@ -17,6 +17,8 @@ from .triage import estimate_repair
 SOURCE_TRUST = {
     "simulator": 0.55, "met-office-sim": 0.6, "open-meteo": 0.5,
     "scada": 0.7, "asset-telemetry": 0.65, "ops-status": 0.6, "field-team": 0.85,
+    # source names used in the Supabase feed_events
+    "weather": 0.5, "met_office": 0.6, "asset_health": 0.65, "operations": 0.6,
 }
 CORROBORATION_WINDOW = timedelta(hours=2)
 

@@ -521,8 +521,9 @@ class Orchestrator:
             self.watch_conf.clear()
             self.templates.clear()
             self.sim_now = None
-            self.store.reset()
-            self.db.reset_run(self.store)  # new run in the database; earlier runs stay as history
+            self.db.reset_run(self.store)  # database back to its baseline, new run (earlier runs stay as history)
+            self.store.reset()             # reload the world (from the database when it is the source)
+            self.db.after_reset(self.store)
             self.bus.publish("system.reset", {"incidents_cleared": closed, "queued_events_dropped": dropped,
                                               "ops": self.store.stats()})
             return {"incidents_cleared": closed, "queued_events_dropped": dropped}
