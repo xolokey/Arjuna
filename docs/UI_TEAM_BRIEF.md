@@ -24,7 +24,8 @@ states, responsiveness, accessibility (labels, focus, contrast), and add purely 
 
 ## How the app works (keep this intact)
 
-- Three panels behind a role picker at `/`:
+- Sign-in at `/login` (staff/controller email + password, traveller booking reference + surname); `/` sends each
+  signed-in user to their own workspace and every route is guarded by role. Three panels:
   - **Control room**: `/admin` (incident board), `/admin/incidents/:id` (tabs: Situation, Impact,
     Recovery options, Execution, Audit trail), `/admin/simulator` (scenarios, reset, live event stream, system status).
   - **Staff**: `/staff?role=<role>&station=<code>` (task queue), `/staff/technician` (work orders).
@@ -76,6 +77,8 @@ change and make sure it still passes:
 - Visible text: `Needs your decision`, `AI reviewing`, `Confidence`, `Travellers notified`,
   `What changed in v2`, `No tasks for`, `acknowledged`, `Estimate sent`, `self rebooked`, `resolved`,
   `plan proposed` (audit trail), and the event names `plan.proposed` / `incident.watch` in the simulator stream.
+- Sign-in: inputs labelled `Email`, `Password`, `Booking reference`, `Surname`; buttons `Sign in`, `Traveller`
+  (login mode switch) and the header account button whose name starts with `Account:`.
 - Structure: scenario rows are `<li>` containing the scenario name and a Run button; incident links are
   `<a href="/admin/incidents/...">`; the repair-estimate dialog has one `input[type=number]` and one `textarea`.
 
@@ -85,7 +88,7 @@ change and make sure it still passes:
 cd backend && .venv/bin/uvicorn app.main:app --port 8000      # terminal 1
 cd frontend && npm run dev                                      # terminal 2
 cd frontend && npm run build                                    # type-check + build must pass
-cd frontend && npm run e2e                                      # must print "ALL 14 STEPS PASSED"
+cd frontend && npm run e2e                                      # must print "ALL 15 STEPS PASSED"
 ```
 
 Also click through the README demo script once (start with **Simulator → Reset simulation**), with the

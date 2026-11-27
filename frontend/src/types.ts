@@ -144,4 +144,6 @@ export interface Health {
   queue_depth: number; events_processed: number; processing_errors: number; subscribers: number;
   sim_clock: string | null; live_weather: { last_poll: string | null; last_error: string | null } | null;
   ops: Record<string, number | string>;
+  persistence?: { backend: "postgres" | "sqlite-fallback"; error: string | null; run_id?: number;
+                  pending_batches?: number; batches_written?: number; last_write?: string | null };
 }

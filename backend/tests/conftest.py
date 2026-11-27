@@ -17,7 +17,7 @@ def store() -> OpsStore:
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
-    return Settings(ops_date=OPS_DATE, db_path=str(tmp_path / "test.db"), llm_provider="none",
+    return Settings(ops_date=OPS_DATE, db_path=str(tmp_path / "test.db"), llm_provider="none", auth_required=False,
                     _env_file=None)  # type: ignore[call-arg]
 
 

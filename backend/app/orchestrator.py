@@ -502,7 +502,7 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ simulation reset
     async def reset(self) -> dict:
-        """Back to a clean ops day: used between demo runs. The audit log in SQLite is kept."""
+        """Back to a clean ops day: used between demo runs. The audit log and earlier runs are kept."""
         for t in list(self._enrichment):
             t.cancel()
         await asyncio.gather(*list(self._enrichment), return_exceptions=True)
@@ -513,6 +513,7 @@ class Orchestrator:
                 self.queue.task_done()
                 dropped += 1
             closed = len(self.incidents)
+            self.db.checkpoint()          # persist the outgoing run before memory is cleared
             self.incidents.clear()
             self.events.clear()
             self.effects.clear()
@@ -521,6 +522,7 @@ class Orchestrator:
             self.templates.clear()
             self.sim_now = None
             self.store.reset()
+            self.db.reset_run(self.store)  # new run in the database; earlier runs stay as history
             self.bus.publish("system.reset", {"incidents_cleared": closed, "queued_events_dropped": dropped,
                                               "ops": self.store.stats()})
             return {"incidents_cleared": closed, "queued_events_dropped": dropped}

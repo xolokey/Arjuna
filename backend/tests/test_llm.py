@@ -30,7 +30,7 @@ class FakeTransport:
 
 
 def S(**kw):
-    return Settings(ops_date=OPS_DATE, _env_file=None, **kw)  # type: ignore[call-arg]
+    return Settings(ops_date=OPS_DATE, _env_file=None, **{"auth_required": False, **kw})  # type: ignore[call-arg]
 
 
 async def test_valid_json_in_code_fence():

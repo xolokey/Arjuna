@@ -2,6 +2,7 @@
 // Components subscribe to event types and refetch when relevant updates arrive.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { streamUrl } from "./api";
+import { useAuth } from "./auth";
 import type { LiveMessage } from "./types";
 
 type Listener = (m: LiveMessage) => void;
@@ -18,12 +19,24 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [last, setLast] = useState<LiveMessage | null>(null);
   const listeners = useRef(new Set<Listener>());
+  const { user } = useAuth();
+  const who = user ? `${user.kind}:${user.staff_id ?? user.passenger_id ?? user.name}` : null;
 
   useEffect(() => {
-    // EventSource reconnects automatically and resends Last-Event-ID, so no update is lost.
+    if (!who) { setConnected(false); return; }   // the stream needs a session
+    // EventSource reconnects automatically and resends Last-Event-ID. After a gap (network blip, backend
+    // restart) screens are also told to refetch, so nothing missed while disconnected stays stale.
     const es = new EventSource(streamUrl);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
+    let dropped = false;
+    es.onopen = () => {
+      setConnected(true);
+      if (dropped) {
+        const msg = { seq: -1, at: new Date().toISOString(), type: "live.reconnected", data: {} } as LiveMessage;
+        listeners.current.forEach((l) => l(msg));
+      }
+      dropped = false;
+    };
+    es.onerror = () => { setConnected(false); dropped = true; };
     const handle = (e: MessageEvent) => {
       try {
         const msg = JSON.parse(e.data) as LiveMessage;
@@ -46,7 +59,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     ];
     types.forEach((t) => es.addEventListener(t, handle as EventListener));
     return () => es.close();
-  }, []);
+  }, [who]);
 
   const subscribe = useCallback((fn: Listener) => {
     listeners.current.add(fn);
@@ -63,10 +76,12 @@ export function useLiveEvent(prefixes: string[], fn: Listener) {
   const { subscribe } = useLive();
   const ref = useRef(fn);
   ref.current = fn;
-  const key = prefixes.join("|");
-  useEffect(() => subscribe((m) => {
-    if (key.split("|").some((p) => m.type.startsWith(p))) ref.current(m);
-  }), [subscribe, key]);
+  const key = JSON.stringify(prefixes);
+  useEffect(() => {
+    const ps: string[] = JSON.parse(key);
+    if (!ps.length) return;            // no prefixes = not interested (an empty list used to match everything)
+    return subscribe((m) => { if (ps.some((p) => m.type.startsWith(p))) ref.current(m); });
+  }, [subscribe, key]);
 }
 
 /**
@@ -96,7 +111,7 @@ export function useResource<T>(fetcher: () => Promise<T>, deps: unknown[], refre
 
   useEffect(() => { setLoading(true); load(); }, deps); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useLiveEvent(refreshOn, () => {
+  useLiveEvent(refreshOn.length ? [...refreshOn, "live.reconnected"] : [], () => {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(load, 250);
   });

@@ -10,6 +10,7 @@ const API = process.env.API_URL ?? "http://localhost:8000";
 const SHOTS = process.env.E2E_SHOTS ?? new URL("../../.screenshots/e2e", import.meta.url).pathname;
 const CHROME = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
 const AI_WAIT_MS = 45_000;
+const PASSWORD = process.env.DEMO_PASSWORD ?? "demo1234";
 mkdirSync(SHOTS, { recursive: true });
 
 const t0 = Date.now();
@@ -27,15 +28,29 @@ async function step(name, fn) {
     throw e;
   }
 }
+// Direct API calls (checks and setup) run as the controller, with that session's cookie.
+let apiCookie = "";
 const api = async (path, init) => {
-  const r = await fetch(API + path, { headers: { "content-type": "application/json" }, ...init });
+  const r = await fetch(API + path, { ...init, headers: { "content-type": "application/json", cookie: apiCookie } });
   if (!r.ok) throw new Error(`${path} -> HTTP ${r.status}: ${await r.text()}`);
   return r.json();
 };
+async function apiLogin() {
+  const r = await fetch(API + "/auth/login", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "controller@demo.local", password: PASSWORD }) });
+  if (!r.ok) throw new Error(`API login failed: HTTP ${r.status} ${await r.text()}`);
+  apiCookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+}
 
 const browser = await chromium.launch({ executablePath: CHROME, headless: process.env.HEADED ? false : true });
-const ctx = await browser.newContext({ viewport: { width: 1500, height: 950 } });
-const page = async (name) => {
+// One browser context (= one signed-in session) per person.
+const newCtx = () => browser.newContext({ viewport: { width: 1500, height: 950 } });
+/** Sign a context in through the app's own API (same cookie the login page sets). */
+async function signIn(ctx, email) {
+  const r = await ctx.request.post(UI + "/api/auth/login", { data: { email, password: PASSWORD } });
+  if (!r.ok()) throw new Error(`login ${email}: HTTP ${r.status()} ${await r.text()}`);
+}
+const page = async (name, ctx) => {
   const p = await ctx.newPage();
   p.on("console", (m) => { if (m.type() === "error" && !m.text().includes("favicon")) errors.push(`${name}: ${m.text()}`); });
   p.on("pageerror", (e) => errors.push(`${name} pageerror: ${e.message}`));
@@ -51,10 +66,22 @@ async function waitForAiReview(p) {
 let exitCode = 0;
 try {
   const health = await api("/health");
-  log(`backend ok · AI provider: ${health.llm.provider}`);
-  const admin = await page("admin");
-  const staff = await page("staff");
+  log(`backend ok · AI provider: ${health.llm.provider} · database: ${health.persistence?.backend ?? "?"}`);
+  await apiLogin();
+  const adminCtx = await newCtx(), staffCtx = await newCtx(), techCtx = await newCtx(), travCtx = await newCtx();
+  const admin = await page("admin", adminCtx);
+  let staff;
   let railId, stormId;
+
+  await step("Controller signs in on the login page", async () => {
+    await admin.goto(UI + "/admin");                     // protected: redirects to the login page
+    await admin.waitForURL(/\/login/);
+    await admin.getByLabel("Email").fill("controller@demo.local");
+    await admin.getByLabel("Password").fill(PASSWORD);
+    await admin.getByRole("button", { name: "Sign in", exact: true }).click();
+    await admin.waitForURL(/\/admin/, { timeout: 8000 });
+    await admin.getByRole("button", { name: /^Account:/ }).waitFor({ timeout: 5000 });
+  });
 
   await step("Reset simulation from the UI", async () => {
     await admin.goto(UI + "/admin/simulator");
@@ -67,7 +94,9 @@ try {
   });
 
   await step("Staff tab (coach coordinator @ MAN) open before anything happens", async () => {
-    await staff.goto(UI + "/staff?role=ground_transport&station=MAN");
+    await signIn(staffCtx, "ground_transport.man@demo.local");
+    staff = await page("staff", staffCtx);
+    await staff.goto(UI + "/staff");
     await staff.getByText("No tasks for").waitFor({ timeout: 5000 });
   });
 
@@ -105,7 +134,8 @@ try {
   });
 
   await step("Technician reports a longer repair: system re-plans to v2", async () => {
-    const tech = await page("technician");
+    await signIn(techCtx, "technician@demo.local");
+    const tech = await page("technician", techCtx);
     await tech.goto(UI + "/staff/technician");
     await tech.getByRole("button", { name: "Report new repair estimate" }).first().click();
     await tech.locator("input[type=number]").fill("270");
@@ -127,7 +157,7 @@ try {
     await admin.getByText("Travellers notified").waitFor({ timeout: 10_000 });
   });
 
-  await step("Traveller with alternatives picks one; booking updates", async () => {
+  await step("Traveller with alternatives signs in with booking reference + surname, picks one; booking updates", async () => {
     const notes = await api(`/incidents/${railId}/notifications?recipient_type=passenger&limit=1000`);
     const withOffers = notes.items.filter((n) => n.offer_ids.length);
     let pid = null;
@@ -136,9 +166,15 @@ try {
       if (offers.some((o) => o.status === "open" && o.seats_available > 0)) { pid = n.recipient_id; break; }
     }
     if (!pid) throw new Error("no traveller with an open alternative");
-    const trav = await page("traveller");
+    const info = await api(`/travellers/${pid}`);
+    const trav = await page("traveller", travCtx);
     await trav.setViewportSize({ width: 600, height: 1100 });
-    await trav.goto(`${UI}/traveller/${pid}`);
+    await trav.goto(`${UI}/login`);
+    await trav.getByRole("button", { name: "Traveller", exact: true }).click();
+    await trav.getByLabel("Booking reference").fill(info.bookings[0].id);
+    await trav.getByLabel("Surname").fill(info.passenger.name.split(" ").pop());
+    await trav.getByRole("button", { name: "Sign in", exact: true }).click();
+    await trav.waitForURL(new RegExp(`/traveller/${pid}`), { timeout: 8000 });
     const choose = trav.getByRole("button").filter({ hasText: /Choose this|Elegir|Choisir|Auswählen|यह चुनें/ }).first();
     await choose.waitFor({ timeout: 5000 });
     await choose.click();
@@ -187,7 +223,10 @@ try {
     await admin.getByText("resolved").first().waitFor({ timeout: 5000 });
     await admin.getByRole("button", { name: "Audit trail" }).click();
     await admin.getByText("plan proposed", { exact: true }).first().waitFor({ timeout: 5000 });
-    for (const t of ["plan proposed", "approve", "executed", "replan triggered", "ai review"]) {
+    // The background AI review is audited only when an AI provider is configured.
+    const expected = ["plan proposed", "approve", "executed", "replan triggered"];
+    if (health.llm.provider !== "none") expected.push("ai review");
+    for (const t of expected) {
       if (!(await admin.getByText(t, { exact: true }).count())) throw new Error(`audit missing '${t}'`);
     }
     await shot(admin, "07-audit.png", true);

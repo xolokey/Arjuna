@@ -21,8 +21,25 @@ npm install            # first time only
 npm run dev            # http://localhost:5173  (proxies /api to :8000)
 ```
 
-Open http://localhost:5173 and pick a role. To see the real-time flow, open the panels in separate tabs:
-`/admin`, `/staff?role=ground_transport&station=MAN`, `/staff/technician`, `/traveller`.
+Open http://localhost:5173 and **sign in**. The login page lists one-click demo accounts (password `demo1234`):
+`controller@demo.local`, `technician@demo.local`, and one per staff queue such as `ground_transport.man@demo.local`.
+Travellers sign in with a booking reference + surname (examples are listed on the Traveller tab).
+To see the real-time flow, sign in as different people in separate browser profiles or private windows
+(a browser shares one session across its normal tabs).
+
+### Database and sign-in
+
+- **Persistence**: set `DATABASE_URL` in `backend/.env` to a PostgreSQL database (Supabase: use the **Session pooler**
+  URL; the direct `db.<ref>.supabase.co` host is IPv6-only). On start-up the app creates the schema from
+  `db/schema.sql` if it is missing, applies `backend/app/db/migrations/`, seeds the network/travellers/bookings once
+  per ops day, and reloads the current run. Every change (incidents, plans, options, decisions, tasks,
+  notifications, offers, bookings and seats, work orders, audit) is written through within about half a second.
+  **Simulator → Reset simulation** starts a new run; earlier runs and the append-only audit log stay in the database.
+  Without `DATABASE_URL` (or if it is unreachable) the app runs on a local SQLite file and says so in
+  **Simulator → System**.
+- **Sign-in**: staff and controllers use email + password (`users` + `staff` tables; scrypt hashes). Sessions are
+  signed httpOnly cookies; set `SESSION_SECRET` so sessions survive restarts. Each role only sees its own
+  workspace: staff their own queue, technicians work orders, travellers their own trip.
 
 ## Demo script (about 5 minutes)
 
@@ -52,7 +69,7 @@ exhaust Groq for a minute. Leave about a minute between a rehearsal and the real
 ## Checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q     # 33 tests
+cd backend && .venv/bin/python -m pytest -q     # 40 tests (2 need TEST_DATABASE_URL: a disposable PostgreSQL)
 cd frontend && npm run build                     # type-check + production build
 cd frontend && npm run e2e                       # full demo walkthrough in Chrome (needs both servers running;
                                                  # CHROME_PATH=/path/to/chrome if not /usr/bin/google-chrome)

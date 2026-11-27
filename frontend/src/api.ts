@@ -20,6 +20,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new ApiError(0, "Cannot reach the backend. Is it running on port 8000?");
   }
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new Event("auth:expired"));   // session ended: AuthProvider sends the user to /login
+  }
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -36,7 +39,30 @@ const post = <T>(path: string, body?: unknown) =>
 
 export type DecisionType = "approve" | "override" | "reject" | "request_reanalysis" | "resolve";
 
+export interface User {
+  kind: "controller" | "staff" | "technician" | "traveller";
+  name: string;
+  staff_id?: string | null;
+  email?: string | null;
+  role?: string | null;
+  station?: string | null;
+  passenger_id?: string | null;
+}
+
+export interface DemoAccounts {
+  password: string;
+  staff: { email: string; name: string; role: string; station: string | null }[];
+  travellers: { booking_ref: string; surname: string; name: string; language: string; route: string }[];
+}
+
 export const api = {
+  me: () => req<{ user: User | null }>("/auth/me"),
+  login: (email: string, password: string) => post<{ user: User }>("/auth/login", { email, password }),
+  travellerLogin: (booking_ref: string, surname: string) =>
+    post<{ user: User }>("/auth/traveller-login", { booking_ref, surname }),
+  logout: () => post<{ ok: boolean }>("/auth/logout"),
+  demoAccounts: () => req<DemoAccounts>("/auth/demo-accounts"),
+
   health: () => req<Health>("/health"),
   scenarios: () => req<{ name: string; description: string }[]>("/scenarios"),
   runScenario: (name: string, speed = 1) => post<unknown>(`/scenarios/${name}/run?speed=${speed}`),

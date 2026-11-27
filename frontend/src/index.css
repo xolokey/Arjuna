@@ -1,5 +1,164 @@
 @import "tailwindcss";
 
+/* ------------------------------------------------------------------ design tokens
+   One place to change the look. Components use these through Tailwind utilities
+   (bg-brand-600, shadow-card, animate-fade-in, ...). Light theme only. */
+@theme {
+  /* Apple system font (SF Pro) on Apple devices; Inter / Segoe / Roboto elsewhere; Arial (= Liberation Sans)
+     beats the DejaVu default on bare Linux. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "InterVariable", "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "Liberation Sans", "Noto Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Brand = Apple system blue (#007AFF). Swap these to re-brand every primary button, focus ring and active tab. */
+  --color-brand-50: #eef6ff;
+  --color-brand-100: #d9ebff;
+  --color-brand-200: #b3d7ff;
+  --color-brand-300: #80bdff;
+  --color-brand-400: #4da3ff;
+  --color-brand-500: #1a8cff;
+  --color-brand-600: #007aff;
+  --color-brand-700: #0063d1;
+  --color-brand-800: #004ea3;
+
+  /* Apple-style neutral greys. "slate" is used throughout the components, so re-pointing it here turns
+     every grey in the app from blue-tinted slate into Apple's neutral system greys. */
+  --color-slate-50: #f9f9fb;
+  --color-slate-100: #f2f2f7;
+  --color-slate-200: #e5e5ea;
+  --color-slate-300: #d1d1d6;
+  --color-slate-400: #aeaeb2;
+  --color-slate-500: #8e8e93;
+  --color-slate-600: #636366;
+  --color-slate-700: #48484a;
+  --color-slate-800: #2c2c2e;
+  --color-slate-900: #1d1d1f;
+  --color-slate-950: #000000;
+
+  /* Surfaces: Apple grouped background */
+  --color-canvas: #f2f2f7;
+
+  /* Radius */
+  --radius-2xl: 1.125rem;
+  --radius-3xl: 1.5rem;
+
+  /* Elevation */
+  --shadow-card: 0 0 0 0.5px rgb(0 0 0 / 0.05), 0 1px 3px 0 rgb(0 0 0 / 0.04);
+  --shadow-raised: 0 0 0 0.5px rgb(0 0 0 / 0.05), 0 8px 24px -6px rgb(0 0 0 / 0.12);
+  --shadow-overlay: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 30px 60px -12px rgb(0 0 0 / 0.3);
+
+  /* Motion */
+  --animate-fade-in: fade-in 150ms ease-out both;
+  --animate-pop-in: pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-shimmer: shimmer 1.4s linear infinite;
+  --animate-fresh: fresh-glow 1.6s ease-out 3;
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes pop-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes banner-in {
+    from { opacity: 0; transform: translateX(24px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes bell-ring {
+    0%, 100% { transform: rotate(0); }
+    15% { transform: rotate(14deg); }
+    30% { transform: rotate(-12deg); }
+    45% { transform: rotate(8deg); }
+    60% { transform: rotate(-6deg); }
+  }
+  @keyframes fresh-glow {
+    0% { box-shadow: 0 0 0 0 rgb(0 122 255 / 0.45); }
+    70% { box-shadow: 0 0 0 10px rgb(0 122 255 / 0); }
+    100% { box-shadow: 0 0 0 0 rgb(0 122 255 / 0); }
+  }
+  @keyframes shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+  }
+}
+
 @layer base {
-  body { font-feature-settings: "tnum"; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-slate-900);
+    font-feature-settings: "tnum", "cv11";
+    letter-spacing: -0.006em;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* One consistent, visible keyboard focus ring everywhere (mouse clicks don't show it). */
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  /* Native form controls pick up the brand colour. */
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--color-brand-600); }
+
+  /* Consistent baseline for text inputs that don't set their own styles. */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+    font: inherit;
+  }
+
+  ::selection { background: var(--color-brand-100); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Shared form-control look. Use on <input>, <select>, <textarea>. */
+@utility field {
+  border-radius: 10px;
+  border: 1px solid var(--color-slate-300);
+  background-color: white;
+  padding: 0.5rem 0.75rem;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: var(--color-slate-900);
+  box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04);
+  transition: border-color 120ms, box-shadow 120ms;
+  &::placeholder { color: var(--color-slate-400); }
+  &:hover { border-color: var(--color-slate-400); }
+  &:focus { outline: none; border-color: var(--color-brand-500); box-shadow: 0 0 0 4px rgb(0 122 255 / 0.18); }
+  &:disabled { cursor: not-allowed; background-color: var(--color-slate-50); color: var(--color-slate-500); }
+}
+
+/* Apple "material": translucent, saturated blur used for bars that float over content. */
+@utility material {
+  background-color: rgb(255 255 255 / 0.72);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+/* ---------------------------------------------------------------- fluid navigation
+   Route changes use the View Transitions API (React Router `viewTransition`) where supported, with a
+   gentle cross-fade + rise; every screen also eases in on mount as a fallback. */
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.page-enter { animation: page-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+::view-transition-old(root) { animation: 160ms ease-out both vt-fade-out; }
+::view-transition-new(root) { animation: 260ms cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-in; }
+@keyframes vt-fade-out { to { opacity: 0; } }
+@keyframes vt-fade-in { from { opacity: 0; transform: translateY(6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter { animation: none; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 }

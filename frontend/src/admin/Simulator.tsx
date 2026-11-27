@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useLiveEvent, useResource } from "../live";
-import { Badge, Button, Card, ErrorBox, Modal, cx, hhmm } from "../components/ui";
+import { Badge, Button, Card, ErrorBox, Icon, Modal, Skeleton, cx, hhmm } from "../components/ui";
 import type { LiveMessage } from "../types";
 
 // Suggested demo order: each step builds on the previous one.
@@ -27,7 +27,7 @@ export default function Simulator() {
   const [resetting, setResetting] = useState(false);
 
   useEffect(() => { api.recentEvents(80).then((e) => setEvents(e.reverse())).catch(() => {}); }, []);
-  useLiveEvent([""], (m) => setEvents((x) => (x.some((e) => e.seq === m.seq) ? x : [m, ...x].slice(0, 200))));
+  useLiveEvent([""], (m) => { if (m.seq >= 0) setEvents((x) => (x.some((e) => e.seq === m.seq) ? x : [m, ...x].slice(0, 200))); });
 
   async function run(name: string) {
     setRunning(name); setError(null);
@@ -38,40 +38,63 @@ export default function Simulator() {
 
   const h = health.data;
   return (
+    <div className="space-y-5">
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900 sm:text-[34px]">Simulator &amp; feeds</h1>
+        <p className="text-sm text-slate-500">Inject scenarios into the live feeds and watch every event the system emits.</p>
+      </div>
+      {h && (
+        <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white px-3 py-1.5 text-sm shadow-card">
+          <Icon name="clock" className="text-slate-400" />
+          <span className="text-slate-500">Sim clock</span>
+          <span className="font-semibold tabular-nums text-slate-900">{h.sim_clock ? `${hhmm(h.sim_clock)} UTC` : "not started"}</span>
+        </div>
+      )}
+    </div>
     <div className="grid gap-4 lg:grid-cols-5">
-      <div className="space-y-4 lg:col-span-2">
+      <div className="min-w-0 space-y-4 lg:col-span-2">
         <Card title="Scenarios" actions={
-          <div className="flex items-center gap-3">
-          <Button size="sm" variant="secondary" onClick={() => setConfirmReset(true)}>Reset simulation</Button>
-          <label className="flex items-center gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
             Speed
-            <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="rounded border border-slate-300 px-1 py-0.5">
+            <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="field h-7 px-2 py-0 text-xs">
               <option value={0.5}>0.5×</option><option value={1}>1×</option><option value={5}>5×</option><option value={50}>instant</option>
             </select>
           </label>
+          <Button size="sm" variant="secondary" onClick={() => setConfirmReset(true)}>Reset simulation</Button>
           </div>}>
           <ErrorBox error={error} />
+          <p className="mb-3 text-xs text-slate-500">Suggested demo order is numbered. The simulation clock only moves forward.</p>
           <ul className="space-y-2">
-            {scenarios.data?.map((s) => (
-              <li key={s.name} className="flex items-center gap-3 rounded-lg border border-slate-100 p-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-sm font-medium">{s.name}</span>
-                    {STORY[s.name] && <Badge tone="violet">{STORY[s.name]}</Badge>}
+            {scenarios.data?.map((s) => {
+              const story = STORY[s.name];
+              const step = story?.match(/^(\d) · (.*)$/);
+              return (
+                <li key={s.name} className={cx("group flex items-center gap-3 rounded-xl border p-3 transition-colors",
+                  running === s.name ? "border-brand-300 bg-brand-50/60" : "border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/60")}>
+                  <span aria-hidden="true" className={cx("grid h-8 w-8 shrink-0 place-items-center rounded-lg text-xs font-bold",
+                    step ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-400")}>{step ? step[1] : "•"}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-semibold text-slate-900">{s.name}</span>
+                      {story && <Badge tone={step ? "violet" : "slate"}>{story}</Badge>}
+                    </div>
+                    <div className="mt-0.5 text-xs leading-relaxed text-slate-500">{s.description}</div>
                   </div>
-                  <div className="text-xs text-slate-500">{s.description}</div>
-                </div>
-                <Button size="sm" disabled={running === s.name} onClick={() => run(s.name)}>
-                  {running === s.name ? "Sent" : "Run"}
-                </Button>
-              </li>
-            ))}
+                  <Button size="sm" variant={running === s.name ? "success" : "primary"} disabled={running === s.name} onClick={() => run(s.name)}>
+                    {running === s.name ? <><Icon name="check" className="h-3 w-3" />Sent</> : "Run"}
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         </Card>
 
-        <Card title="System">
-          {h && (
-            <dl className="grid grid-cols-2 gap-y-1 text-sm">
+        <Card title="System" actions={h && (h.processing_errors || h.llm.circuit_open || h.persistence?.error
+          ? <Badge tone="red" dot>attention</Badge> : <Badge tone="green" dot>healthy</Badge>)}>
+          {!h ? <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-4" />)}</div> : (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&>dd]:min-w-0 [&>dd]:break-words [&>dd]:font-medium [&>dd]:text-slate-800 [&>dd]:tabular-nums">
               <dt className="text-slate-500">Simulation clock</dt><dd>{h.sim_clock ? `${hhmm(h.sim_clock)} UTC` : "not started"}</dd>
               <dt className="text-slate-500">Ops day</dt><dd>{String(h.ops.ops_date)}</dd>
               <dt className="text-slate-500">Network</dt><dd>{String(h.ops.flights)} flights · {String(h.ops.trains)} trains</dd>
@@ -79,11 +102,20 @@ export default function Simulator() {
               <dt className="text-slate-500">Events processed</dt><dd>{h.events_processed}{h.processing_errors ? ` (${h.processing_errors} errors)` : ""}</dd>
               <dt className="text-slate-500">AI provider</dt>
               <dd>{h.llm.provider === "none" ? "none (rule-based)" : `${h.llm.provider} · ${h.llm.model}`}
-                {h.llm.circuit_open && <Badge tone="red">paused</Badge>}</dd>
+                {h.llm.circuit_open && <span className="ml-1.5"><Badge tone="red">paused</Badge></span>}</dd>
               <dt className="text-slate-500">AI calls / failures</dt><dd>{h.llm.calls} / {h.llm.failures}
                 {h.llm.failovers > 0 && ` · ${h.llm.failovers} via backup`}</dd>
               <dt className="text-slate-500">Last AI call</dt>
               <dd>{h.llm.last_latency_s !== null ? `${h.llm.last_latency_s}s` : "—"}{h.llm.last_provider_used ? ` · ${h.llm.last_provider_used}` : ""}</dd>
+              <dt className="text-slate-500">Database</dt>
+              <dd>
+                {h.persistence?.backend === "postgres"
+                  ? <span className="inline-flex flex-wrap items-center gap-1.5"><Badge tone={h.persistence.error ? "red" : "green"} dot>PostgreSQL</Badge>
+                      <span className="text-xs font-normal text-slate-500">run {h.persistence.run_id} · {h.persistence.last_write ? `saved ${hhmm(h.persistence.last_write)}` : "up to date"}</span></span>
+                  : <span className="inline-flex flex-wrap items-center gap-1.5"><Badge tone="amber" dot>Local SQLite</Badge>
+                      <span className="text-xs font-normal text-slate-500">state is not kept across restarts</span></span>}
+                {h.persistence?.error && <div className="mt-1 text-xs font-normal text-[#d70015]">{h.persistence.error}</div>}
+              </dd>
               <dt className="text-slate-500">Live weather</dt>
               <dd>{h.live_weather ? (h.live_weather.last_error ? `error: ${h.live_weather.last_error}` : `last poll ${hhmm(h.live_weather.last_poll)}`) : "off"}</dd>
             </dl>
@@ -106,29 +138,60 @@ export default function Simulator() {
         </div>
       </Modal>
 
-      <Card title="Live event stream" className="lg:col-span-3">
-        <ul className="max-h-[75vh] space-y-1 overflow-y-auto font-mono text-xs">
-          {events.length === 0 && <li className="text-slate-400">Waiting for events…</li>}
-          {events.map((e) => (
-            <li key={e.seq} className={cx("flex gap-2 rounded px-2 py-1", tone(e.type))}>
-              <span className="text-slate-400">{new Date(e.at).toISOString().slice(11, 19)}</span>
-              <span className="w-44 shrink-0 font-semibold">{e.type}</span>
-              <span className="truncate text-slate-600">{describe(e)}</span>
-            </li>
+      <Card title={<span className="flex items-center gap-2">Live event stream
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-600">{events.length}</span></span>}
+        className="min-w-0 self-start lg:sticky lg:top-20 lg:col-span-3" bodyClassName="p-0"
+        actions={<div className="hidden flex-wrap gap-1 sm:flex">
+          {LEGEND.map(([label, cls]) => (
+            <span key={label} className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+              <span aria-hidden="true" className={cx("h-2 w-2 rounded-full", cls)} />{label}
+            </span>
           ))}
+        </div>}>
+        <ul aria-live="polite" aria-relevant="additions" className="max-h-[70vh] divide-y lg:h-[calc(100dvh-15rem)] lg:max-h-none divide-slate-100 overflow-y-auto font-mono text-xs">
+          {events.length === 0 && (
+            <li className="flex items-center justify-center gap-2 px-4 py-10 font-sans text-sm text-slate-400">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-slate-300" />Waiting for events…
+            </li>
+          )}
+          {events.map((e) => {
+            const c = category(e.type);
+            return (
+              <li key={e.seq} className={cx("flex items-start gap-3 py-1.5 pl-3 pr-4 transition-colors hover:bg-slate-50", e.seq === events[0]?.seq && "animate-fade-in")}>
+                <span aria-hidden="true" className={cx("mt-1 h-full w-0.5 self-stretch rounded-full", c.bar)} />
+                <span className="shrink-0 tabular-nums text-slate-400">{new Date(e.at).toISOString().slice(11, 19)}</span>
+                <span className={cx("w-44 shrink-0 font-semibold", c.text)}>{e.type}</span>
+                <span className="min-w-0 truncate text-slate-600" title={describe(e)}>{describe(e)}</span>
+              </li>
+            );
+          })}
         </ul>
       </Card>
+    </div>
     </div>
   );
 }
 
-function tone(t: string) {
-  if (t.startsWith("feed")) return "bg-sky-50";
-  if (t === "incident.escalated" || t === "error") return "bg-rose-50";
-  if (t.startsWith("plan")) return "bg-amber-50";
-  if (t.startsWith("incident")) return "bg-violet-50";
-  if (t.startsWith("task") || t.startsWith("notifications") || t.startsWith("offer")) return "bg-emerald-50";
-  return "bg-slate-50";
+const CATEGORY = {
+  feed: { bar: "bg-sky-400", text: "text-sky-700" },
+  alert: { bar: "bg-rose-500", text: "text-rose-700" },
+  plan: { bar: "bg-amber-400", text: "text-amber-700" },
+  incident: { bar: "bg-violet-400", text: "text-violet-700" },
+  execution: { bar: "bg-emerald-400", text: "text-emerald-700" },
+  other: { bar: "bg-slate-300", text: "text-slate-700" },
+};
+const LEGEND: [string, string][] = [
+  ["feed", CATEGORY.feed.bar], ["incident", CATEGORY.incident.bar], ["plan", CATEGORY.plan.bar],
+  ["execution", CATEGORY.execution.bar], ["alert", CATEGORY.alert.bar],
+];
+
+function category(t: string) {
+  if (t.startsWith("feed")) return CATEGORY.feed;
+  if (t === "incident.escalated" || t === "error") return CATEGORY.alert;
+  if (t.startsWith("plan")) return CATEGORY.plan;
+  if (t.startsWith("incident")) return CATEGORY.incident;
+  if (t.startsWith("task") || t.startsWith("notifications") || t.startsWith("offer") || t.startsWith("work_order")) return CATEGORY.execution;
+  return CATEGORY.other;
 }
 
 function describe(e: LiveMessage): string {

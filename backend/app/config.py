@@ -63,7 +63,21 @@ class Settings(BaseSettings):
     approval_escalation_s: int = 120      # escalate P1/P2 incidents awaiting approval after this
     task_ack_timeout_s: int = 180         # escalate unacknowledged staff tasks after this
 
+    # --- Persistence ----------------------------------------------------
+    # PostgreSQL (e.g. Supabase): operational data is written through to the schema in db/schema.sql and
+    # reloaded on restart. Use Supabase's *Session pooler* URL (IPv4); the direct db.<ref>.supabase.co host
+    # is IPv6-only. If unset or unreachable, the app falls back to the local SQLite file below.
+    database_url: Optional[str] = None
+    db_connect_timeout_s: int = 8
     db_path: str = "orchestrator.db"
+
+    # --- Authentication -------------------------------------------------
+    auth_required: bool = True            # tests turn this off; the API then acts as a controller
+    session_secret: Optional[str] = None  # HMAC key for session cookies; random per start if unset
+    session_hours: int = 12
+    cookie_secure: bool = False           # set true behind HTTPS
+    demo_accounts: bool = True            # seed demo users and list them on the login screen
+    demo_password: str = "demo1234"
 
     def resolved_ops_date(self) -> date:
         return self.ops_date or datetime.now(timezone.utc).date()
