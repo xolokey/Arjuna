@@ -48,6 +48,9 @@ export default function IncidentDetail() {
             <StateBadge s={inc.state} />
             {inc.escalated && <Badge tone="red">escalated: decision overdue</Badge>}
             {inc.replan_pending && <Badge tone="blue">new plan replaces the one being executed</Badge>}
+            {plan?.ai_status === "pending" && <Badge tone="violet"><span className="mr-1 inline-block h-2 w-2 animate-pulse rounded-full bg-violet-500" />AI reviewing…</Badge>}
+            {plan?.ai_status === "done" && <Badge tone="violet">AI reviewed</Badge>}
+            {plan?.ai_status === "partial" && <Badge tone="slate" >AI review partial: some parts use rules</Badge>}
           </div>
           <div className="text-xs text-slate-500">
             {inc.id} · opened {hhmm(inc.created_at)} UTC · {inc.event_ids.length} feed events
@@ -117,6 +120,11 @@ function Situation({ inc, plan }: { inc: Incident; plan: PlanVersion }) {
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <div className="space-y-4 lg:col-span-2">
+        {plan.ai_notes.map((n, i) => (
+          <div key={i} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            <span className="font-medium">AI advisory (not applied automatically): </span>{n}
+          </div>
+        ))}
         {plan.diff_from_previous && <DiffCard plan={plan} />}
         <Card title={<span className="flex items-center gap-2">Situation summary <SourceTag s={plan.impact.narrative_source} /></span>}>
           <p className="text-sm leading-relaxed">{plan.impact.narrative}</p>

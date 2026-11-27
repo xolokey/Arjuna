@@ -34,6 +34,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const types = [
       "feed.event", "incident.detected", "incident.watch", "incident.state", "incident.corroborated",
       "incident.replan", "incident.escalated", "incident.asset_restored", "plan.proposed", "plan.executed",
+      "plan.enriched",
       "work_order.created", "work_order.updated", "task.sent", "task.updated", "task.escalated",
       "notifications.sent", "offer.accepted", "error",
     ];

@@ -80,7 +80,7 @@ class ScriptedLLM:
         if "situation summary" in prompt:
             return json.dumps({"narrative": "LLM narrative.", "key_risks": ["risk one"]})
         if "Compare these recovery options" in prompt:
-            codes = [c for c in "ABCD" if f'"code": "{c}"' in prompt]
+            codes = [c for c in "ABCD" if f"\n{c} '" in prompt]
             return json.dumps({"options": [{"code": c, "pros": ["p"], "cons": ["c"], "explanation": f"LLM {c}",
                                             "robustness": 0.9} for c in codes],
                                "recommended_code": "A", "rationale": "LLM prefers A."})
@@ -132,3 +132,95 @@ def test_llm_failure_never_blocks_pipeline(tmp_path, monkeypatch):
         plan = c.get(f"/incidents/{inc['id']}").json()["plans"][-1]
         assert plan["impact"]["narrative_source"] == "rules"
         assert c.get("/health").json()["llm"]["failures"] >= 1
+
+
+async def test_openai_compat_retries_without_json_mode():
+    """Providers that reject response_format (some NVIDIA NIM models) still work."""
+    from app.llm.client import OpenAICompatTransport
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append("response_format" in body)
+        if "response_format" in body:
+            return httpx.Response(400, json={"error": "response_format not supported"})
+        return httpx.Response(200, json={"choices": [{"message": {"content":
+            '{"is_genuine": true, "confidence_adjustment": 0, "reasoning": "ok"}'}}]})
+
+    t = OpenAICompatTransport("https://integrate.api.nvidia.com/v1", "nvapi-test", "meta/llama-3.3-70b-instruct", 5)
+    t._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMClient(t, S())
+    r = await llm.json("s", "p", DetectionReview)
+    assert r.is_genuine and seen == [True, False]
+    await llm.json("s", "p", DetectionReview)
+    assert seen == [True, False, False]   # remembered: no second rejected call
+
+
+class SlowTransport:
+    name, model = "slow", "slow-1"
+
+    def __init__(self, delay):
+        self.delay, self.calls = delay, 0
+
+    async def complete(self, system, prompt):
+        import asyncio
+        self.calls += 1
+        await asyncio.sleep(self.delay)
+        return "{}"
+
+
+def test_plan_is_instant_and_approval_never_waits_for_ai(tmp_path, monkeypatch):
+    import time
+    import app.main as main
+    slow = SlowTransport(3.0)
+    monkeypatch.setattr(main, "build_llm", lambda s: LLMClient(slow, s))
+    settings = S(db_path=str(tmp_path / "t.db"), llm_provider="gemini", llm_enrich_budget_s=1.0)
+    with TestClient(create_app(settings)) as c:
+        t0 = time.monotonic()
+        run(c, "rail_signal_failure")          # waits for queue + background review (budget 1s)
+        assert time.monotonic() - t0 < 2.5, "a slow model must not hold up the plan"
+        inc = only_incident(c)
+        plan = c.get(f"/incidents/{inc['id']}").json()["plans"][-1]
+        assert inc["state"] == "awaiting_approval"
+        assert plan["ai_status"] == "partial" and plan["impact"]["narrative"]
+        calls = slow.calls
+        t1 = time.monotonic()
+        assert c.post(f"/incidents/{inc['id']}/decision", json={"type": "approve", "controller": "z"}).status_code == 200
+        assert time.monotonic() - t1 < 1.5 and slow.calls == calls, "approval must not call the LLM"
+        audit = [a["action"] for a in c.get(f"/incidents/{inc['id']}/audit").json()]
+        assert "ai_review" in audit
+
+
+async def test_failover_to_backup_on_rate_limit():
+    from app.llm.client import FailoverTransport, RateLimited
+
+    class Primary:
+        name, model, calls = "groq", "p", 0
+
+        async def complete(self, system, prompt):
+            self.calls += 1
+            raise RateLimited("429", retry_after=30)
+
+    class Backup:
+        name, model, calls = "nvidia", "b", 0
+
+        async def complete(self, system, prompt):
+            self.calls += 1
+            return '{"is_genuine": true, "confidence_adjustment": 0, "reasoning": "backup"}'
+
+    p, b = Primary(), Backup()
+    ft = FailoverTransport(p, b)
+    llm = LLMClient(ft, S())
+    assert (await llm.json("s", "x", DetectionReview)).reasoning == "backup"
+    assert (await llm.json("s", "x", DetectionReview)).reasoning == "backup"
+    assert p.calls == 1 and b.calls == 2          # rate-limited primary is rested, not hammered
+    assert llm.status()["failovers"] == 2 and llm.status()["last_provider_used"] == "nvidia"
+
+
+def test_compact_shape_is_short():
+    from app.llm.client import compact_shape
+    from app.agents.reasoning import PlanReview
+    shape = compact_shape(PlanReview)
+    assert len(shape) < len(json.dumps(PlanReview.model_json_schema())) / 2
+    assert "recommended_code" in shape and "robustness" in shape

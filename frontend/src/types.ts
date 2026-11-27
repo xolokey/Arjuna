@@ -90,6 +90,7 @@ export interface PlanVersion {
             narrative: string; key_risks: string[]; narrative_source: Source };
   work_order: WorkOrder | null; options: RecoveryOption[]; recommended_option_id: string;
   recommendation_rationale: string; diff_from_previous: PlanDiff | null; controller_note: string | null;
+  ai_status: "off" | "pending" | "done" | "partial"; ai_notes: string[];
 }
 
 export interface Incident {
@@ -138,7 +139,8 @@ export interface LiveMessage { seq: number; at: string; type: string; data: any 
 export interface Health {
   status: string;
   llm: { provider: string; model: string | null; calls: number; failures: number; circuit_open: boolean;
-         last_error: string | null };
+         last_error: string | null; last_latency_s: number | null; last_provider_used: string | null;
+         failovers: number };
   queue_depth: number; events_processed: number; processing_errors: number; subscribers: number;
   sim_clock: string | null; live_weather: { last_poll: string | null; last_error: string | null } | null;
   ops: Record<string, number | string>;

@@ -75,7 +75,10 @@ export default function Simulator() {
               <dt className="text-slate-500">AI provider</dt>
               <dd>{h.llm.provider === "none" ? "none (rule-based)" : `${h.llm.provider} · ${h.llm.model}`}
                 {h.llm.circuit_open && <Badge tone="red">paused</Badge>}</dd>
-              <dt className="text-slate-500">AI calls / failures</dt><dd>{h.llm.calls} / {h.llm.failures}</dd>
+              <dt className="text-slate-500">AI calls / failures</dt><dd>{h.llm.calls} / {h.llm.failures}
+                {h.llm.failovers > 0 && ` · ${h.llm.failovers} via backup`}</dd>
+              <dt className="text-slate-500">Last AI call</dt>
+              <dd>{h.llm.last_latency_s !== null ? `${h.llm.last_latency_s}s` : "—"}{h.llm.last_provider_used ? ` · ${h.llm.last_provider_used}` : ""}</dd>
               <dt className="text-slate-500">Live weather</dt>
               <dd>{h.live_weather ? (h.live_weather.last_error ? `error: ${h.live_weather.last_error}` : `last poll ${hhmm(h.live_weather.last_poll)}`) : "off"}</dd>
             </dl>
@@ -118,6 +121,7 @@ function describe(e: LiveMessage): string {
     case "incident.detected": return `${d.id} ${d.title} (${d.severity}, confidence ${d.confidence})`;
     case "incident.watch": return `${d.id} on watch, confidence ${d.confidence}`;
     case "plan.proposed": return `${d.id} v${d.version}: ${d.options?.map((o: any) => `${o.code} ${Math.round(o.confidence * 100)}%`).join(", ")}`;
+    case "plan.enriched": return `${d.id} v${d.version}: AI review ${d.status} (${(d.applied ?? []).join(", ")})`;
     case "plan.executed": return `${d.id} v${d.version}: ${d.tasks} tasks, ${d.notifications} notifications, ${d.offers} offers`;
     case "notifications.sent": return `${d.passengers} travellers, ${d.offers} offers`;
     case "task.sent": case "task.updated": case "task.escalated": return `${d.role}@${d.station ?? "network"} · ${d.status} · ${String(d.detail).slice(0, 70)}`;

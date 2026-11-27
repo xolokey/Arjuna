@@ -8,6 +8,8 @@ rendering it with sample data before it is used.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import string
 from typing import Literal
@@ -136,23 +138,29 @@ class LangTemplates(BaseModel):
                     "{itinerary} {arrival} {options_link}")
 
 
+def builtin_templates(langs: set[str]) -> tuple[T, dict[str, str]]:
+    return ({lang: dict(BUILTIN.get(lang, BUILTIN["en"])) for lang in langs}, {lang: "rules" for lang in langs})
+
+
 async def build_templates(llm: LLMClient, langs: set[str], disruption_context: str) -> tuple[T, dict[str, str]]:
     """Returns (templates, source_by_lang)."""
-    out: T = {lang: dict(BUILTIN.get(lang, BUILTIN["en"])) for lang in langs}
-    source = {lang: "rules" for lang in langs}
+    out, source = builtin_templates(langs)
     if not llm.enabled:
         return out, source
-    for lang in sorted(langs):
+
+    async def one(lang: str) -> None:
+        reference = {c: BUILTIN["en"][c][1] for c in CASES}
         prompt = (
             f"Write empathetic, clear passenger notification templates in language '{lang}' for this disruption: "
-            f"{disruption_context}. Cases: {', '.join(CASES)}. Each body max 450 characters, no promises beyond the "
-            f"facts, and must use the placeholder {{name}}. Allowed placeholders: {', '.join(sorted(FIELDS))}. "
-            f"Reference English versions: {BUILTIN['en']}"
+            f"{disruption_context}. Return templates[case] = [subject, body] for cases: {', '.join(CASES)}. "
+            f"Body max 400 characters, no promises beyond the facts, must contain {{name}}, and may use only "
+            f"these placeholders: {', '.join('{' + f + '}' for f in sorted(FIELDS))}. "
+            f"English reference bodies: {json.dumps(reference, ensure_ascii=False)}"
         )
         try:
             r = await llm.json("You write customer communications for a transport operator.", prompt, LangTemplates)
         except LLMUnavailable:
-            continue
+            return
         used_llm = False
         for case in CASES:
             pair = r.templates.get(case)
@@ -161,11 +169,14 @@ async def build_templates(llm: LLMClient, langs: set[str], disruption_context: s
                 used_llm = True
         if used_llm:
             source[lang] = "llm"
+
+    # Languages in parallel (the client caps concurrency).
+    await asyncio.gather(*(one(lang) for lang in sorted(langs)))
     return out, source
 
 
 def render(templates: T, lang: str, case: str, **fields: str) -> tuple[str, str]:
-    subj, body = templates.get(lang, BUILTIN["en"]).get(case) or BUILTIN["en"][case]
+    subj, body = (templates.get(lang) or BUILTIN.get(lang) or BUILTIN["en"]).get(case) or BUILTIN["en"][case]
     try:
         return subj.format(**fields), body.format(**fields)
     except (KeyError, IndexError, ValueError):

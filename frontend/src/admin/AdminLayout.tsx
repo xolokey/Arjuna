@@ -16,7 +16,11 @@ export default function AdminLayout() {
   };
 
   // Controller-level alerts, wherever the controller is in the console.
-  useLiveEvent(["incident.escalated", "plan.proposed", "incident.replan", "error"], (m) => {
+  useLiveEvent(["incident.escalated", "plan.proposed", "incident.replan", "plan.enriched", "error"], (m) => {
+    if (m.type === "plan.enriched") {
+      if (m.data.notes?.length) push({ tone: "amber", text: `AI advisory on plan v${m.data.version}: possible false alarm`, link: `/admin/incidents/${m.data.id}` });
+      return;
+    }
     if (m.type === "incident.escalated")
       push({ tone: "red", text: `Escalated: ${m.data.title} (${m.data.severity}) is waiting for a decision`, link: `/admin/incidents/${m.data.id}` });
     else if (m.type === "plan.proposed")

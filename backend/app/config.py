@@ -34,7 +34,18 @@ class Settings(BaseSettings):
 
     openai_compat_base_url: str = "https://api.groq.com/openai/v1"
     openai_compat_api_key: Optional[str] = None
-    openai_compat_model: str = "llama-3.3-70b-versatile"
+    openai_compat_model: str = "openai/gpt-oss-120b"
+    # Optional: "low" makes reasoning models (e.g. gpt-oss on Groq) answer faster. Dropped automatically
+    # if the provider rejects it.
+    openai_compat_reasoning_effort: Optional[str] = None
+
+    # Optional backup provider (any OpenAI-compatible endpoint), used on rate limits / timeouts / 5xx.
+    backup_base_url: Optional[str] = None
+    backup_api_key: Optional[str] = None
+    backup_model: Optional[str] = None
+
+    llm_max_concurrency: int = 3          # parallel LLM calls (keeps free tiers under their rate limits)
+    llm_enrich_budget_s: float = 30.0     # max time the background AI review may take per plan
 
     # --- Live feeds -----------------------------------------------------
     enable_live_weather: bool = False

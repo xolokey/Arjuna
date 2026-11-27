@@ -34,28 +34,31 @@ class DetectionReview(BaseModel):
     reasoning: str = Field(max_length=600)
 
 
-async def verify_detection(llm: LLMClient, a: DisruptionAssessment, event_summaries: list[str]) -> DisruptionAssessment:
+async def verify_detection(llm: LLMClient, a: DisruptionAssessment,
+                           event_summaries: list[str]) -> tuple[DisruptionAssessment, Optional[str]]:
+    """Second opinion on a detection. Advisory: it adjusts confidence (+/-0.2) and may raise a
+    'possible false alarm' note for the controller, but never dismisses an incident by itself."""
     if not llm.enabled:
-        return a
+        return a, None
     prompt = (
-        "A monitoring rule produced this disruption assessment. Double-check it: is this a genuine operational "
-        "disruption that warrants a recovery plan, or a likely false alarm / data glitch? Adjust confidence by at "
-        "most +/-0.2.\n\n"
-        f"Assessment: {a.model_dump_json(include={'disruption_type', 'location', 'asset_id', 'segment', 'capacity_factor', 'window_start', 'window_end', 'severity', 'detection_confidence', 'corroborating_sources', 'reasoning'})}\n"
-        f"Recent related feed events:\n- " + "\n- ".join(event_summaries[-10:] or ["(none)"])
+        "Double-check this disruption alert: genuine operational disruption, or likely false alarm / data glitch? "
+        "Adjust confidence by at most +/-0.2.\n"
+        f"Alert: {a.disruption_type} at {a.segment or a.location}, capacity {int(a.capacity_factor * 100)}%, "
+        f"{a.window_start:%H:%M}-{a.window_end:%H:%M} UTC, severity {a.severity.value}, "
+        f"confidence {a.detection_confidence}, corroboration {a.corroborating_sources or 'none'}.\n"
+        f"Rule reasoning: {a.reasoning}\n"
+        "Recent feed events:\n- " + "\n- ".join(event_summaries[-6:] or ["(none)"])
     )
     try:
         r = await llm.json(SYSTEM, prompt, DetectionReview)
     except LLMUnavailable:
-        return a
+        return a, None
     out = a.model_copy()
     out.detection_confidence = round(max(0.0, min(0.99, a.detection_confidence + r.confidence_adjustment)), 2)
-    # Guard: the LLM may veto only low-corroboration, non-P1 alerts.
-    if not r.is_genuine and a.severity.value != "P1" and len(a.corroborating_sources) == 0:
-        out.is_genuine = False
     out.reasoning = f"{a.reasoning} | Analyst review: {r.reasoning}"
     out.reasoning_source = "llm"
-    return out
+    note = None if r.is_genuine else f"AI analyst suggests this may be a false alarm: {r.reasoning}"
+    return out, note
 
 
 # ---------------------------------------------------------------------------
@@ -94,13 +97,16 @@ async def narrate_impact(llm: LLMClient, report: ImpactReport, a: DisruptionAsse
     narrate_rules(report, a)
     if not llm.enabled:
         return
-    top = sorted(report.services, key=lambda x: (-x.pax_count))[:12]
+    top = sorted(report.services, key=lambda x: (-x.pax_count))[:8]
+    services = "; ".join(f"{x.service_id} {x.origin}-{x.destination} "
+                         f"{'CANCELLED' if x.cancelled else f'+{x.delay_min}m'} {x.cause} {x.pax_count}pax" for x in top)
+    breaches = "; ".join(f"{c.pairing_id} {c.duty_min_new}/{c.max_duty_min}min from {c.breach_service}"
+                         for c in report.crew if c.breach) or "none"
     prompt = (
-        "Write a short situation summary (max 120 words) for the duty operations controller, and list up to 5 key "
-        "operational risks, ordered by urgency.\n\n"
-        f"Disruption: {a.reasoning}\nImpact summary: {json.dumps(report.summary)}\n"
-        f"Largest affected services: {json.dumps([x.model_dump(mode='json', include={'service_id', 'origin', 'destination', 'delay_min', 'cancelled', 'cause', 'pax_count'}) for x in top])}\n"
-        f"Crew breaches: {json.dumps([c.model_dump(mode='json') for c in report.crew if c.breach])}"
+        "Write a short situation summary (max 120 words) for the duty operations controller, and up to 5 key "
+        "operational risks, most urgent first.\n"
+        f"Disruption: {a.reasoning}\nImpact: {json.dumps(report.summary, separators=(',', ':'))}\n"
+        f"Largest affected services: {services}\nCrew breaches: {breaches}"
     )
     try:
         r = await llm.json(SYSTEM, prompt, ImpactNarrative)
@@ -125,8 +131,9 @@ async def review_triage(llm: LLMClient, wo: WorkOrder, history: list[str], telem
         "Review this automatically created infrastructure work order. Refine the probable cause using the fault "
         "history and telemetry, and list up to 5 concrete diagnostic checks for the field team. Do not change "
         "time estimates.\n\n"
-        f"Work order: {wo.model_dump_json(include={'asset_id', 'fault_code', 'probable_cause', 'recommended_team', 'parts'})}\n"
-        f"Asset fault history: {history}\nRecent telemetry: {telemetry[-5:]}"
+        f"Work order: asset {wo.asset_id}, fault {wo.fault_code}, cause '{wo.probable_cause}', "
+        f"team {wo.recommended_team}, parts {wo.parts}\n"
+        f"Asset fault history: {history or 'none'}\nRecent telemetry: {telemetry[-4:]}"
     )
     try:
         r = await llm.json(SYSTEM, prompt, TriageReview)
@@ -174,17 +181,24 @@ async def review_plans(llm: LLMClient, options: list[RecoveryOption], impact: Im
     rec_id, rationale = recommend_rules(options)
     if not llm.enabled:
         return rec_id, rationale
-    table = [{
-        "code": o.code, "name": o.name, "strategy": o.strategy, "metrics": o.metrics.model_dump(),
-        "utility": o.utility, "rule_pros": o.pros, "rule_cons": o.cons,
-        "action_types": sorted({a.type.value for a in o.actions}),
-    } for o in options]
+    lines = []
+    for o in options:
+        m = o.metrics
+        lines.append(
+            f"{o.code} '{o.name}': {o.strategy} rebooked {m.pax_reaccommodated}/{m.pax_disrupted}, "
+            f"stranded {m.pax_unaccommodated}, avg delay {m.avg_delay_incl_overnight_min:.0f}min, "
+            f"cost EUR {m.total_cost:,.0f}, priority {m.priority_pax_protected}/{m.priority_pax_total}, "
+            f"crew {m.crew_breaches_resolved}/{m.crew_breaches_total}, violations {m.constraint_violations}, "
+            f"score {o.utility:.0f}, actions {','.join(sorted({a.type.value for a in o.actions}))}")
+    s = impact.summary
     prompt = (
-        "Compare these recovery options for the operations controller. For each option give pros, cons, a "
-        "plain-language explanation of the trade-off (max 80 words) and a robustness score 0-1 (how likely the "
-        "plan survives if conditions worsen). Then recommend one option and explain why in max 100 words.\n"
-        + (f"\nController note to take into account: {controller_note}\n" if controller_note else "")
-        + f"\nImpact: {json.dumps(impact.summary)}\nOptions: {json.dumps(table)}"
+        "Compare these recovery options for the operations controller. For each option (use its code) give pros, "
+        "cons, a plain-language trade-off explanation (max 60 words) and a robustness score 0-1 (how likely it "
+        "survives if conditions worsen). Then recommend one option code and say why (max 80 words).\n"
+        + (f"Controller note to take into account: {controller_note}\n" if controller_note else "")
+        + f"Impact: {s['services_affected']} services ({s['services_cancelled']} cancelled), "
+          f"{s['pax_affected']} travellers, {s['pax_needing_reaccommodation']} need rebooking, "
+          f"{s['crew_duty_breaches']} crew breaches.\nOptions:\n" + "\n".join(lines)
     )
     try:
         r = await llm.json(SYSTEM, prompt, PlanReview)

@@ -352,6 +352,9 @@ class PlanVersion(BaseModel):
     recommendation_rationale: str
     diff_from_previous: Optional[dict[str, Any]] = None
     controller_note: Optional[str] = None
+    # Background AI review: "off" (no provider), "pending", "done", "partial" (some calls failed / timed out).
+    ai_status: Literal["off", "pending", "done", "partial"] = "off"
+    ai_notes: list[str] = Field(default_factory=list)   # advisory flags from the AI (never auto-applied)
 
 
 class DecisionType(str, Enum):

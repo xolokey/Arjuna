@@ -18,7 +18,9 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from .agents import comms
-from .agents.reasoning import narrate_impact, review_plans, review_triage, verify_detection
+from .agents.reasoning import (
+    narrate_impact, narrate_rules, recommend_rules, review_plans, review_triage, verify_detection,
+)
 from .bus import EventBus
 from .config import Settings
 from .domain import (
@@ -27,7 +29,7 @@ from .domain import (
 )
 from .engines import detection
 from .engines.impact import Effect, analyze
-from .engines.recovery import RecoveryContext, generate_options, rank, score_confidence
+from .engines.recovery import RecoveryContext, generate_options, rank
 from .engines.triage import build_work_order
 from .execution import Executor
 from .llm.client import LLMClient
@@ -57,6 +59,8 @@ class Orchestrator:
         self.sim_now: Optional[datetime] = None             # simulation clock = latest feed timestamp
         self.executor = Executor(store, bus.publish)
         self._tasks: list[asyncio.Task] = []
+        self._enrichment: set[asyncio.Task] = set()                 # background AI reviews in flight
+        self.templates: dict[tuple[str, int], tuple[dict, dict]] = {}  # (incident, version) -> AI message templates
         self.processed = 0
         self.errors = 0
 
@@ -66,16 +70,19 @@ class Orchestrator:
                        asyncio.create_task(self._monitor(), name="orchestrator-monitor")]
 
     async def stop(self) -> None:
-        for t in self._tasks:
+        for t in [*self._tasks, *self._enrichment]:
             t.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*self._tasks, *self._enrichment, return_exceptions=True)
 
     async def submit(self, ev: FeedEvent) -> None:
         await self.queue.put(ev)
 
     async def drain(self) -> None:
-        """Wait until all queued events are processed (used by tests / scenario runner)."""
+        """Wait until all queued events are processed and background AI reviews have finished
+        (used by tests / the scenario runner's wait=true)."""
         await self.queue.join()
+        while self._enrichment:
+            await asyncio.gather(*list(self._enrichment), return_exceptions=True)
 
     async def _worker(self) -> None:
         while True:
@@ -210,11 +217,10 @@ class Orchestrator:
         await self._on_assessment(inc, ev, a)
 
     async def _on_assessment(self, inc: Incident, ev: FeedEvent, a: DisruptionAssessment) -> None:
-        """Decide WATCH / DISMISSED / VERIFIED, then run the pipeline."""
-        summaries = [f"{e.received_at:%H:%M} {e.kind.value} {e.source} {e.location or ''} {e.asset_id or ''} "
-                     f"{e.service_id or ''} {e.phenomenon or ''} {e.reported_status or ''} {e.reported_delay_min or ''}"
-                     for e in self.events if e.received_at >= ev.received_at - timedelta(hours=2)]
-        a = await verify_detection(self.llm, a, summaries)
+        """Decide WATCH / DISMISSED / VERIFIED, then run the pipeline.
+
+        Decisions here are rule-based and instant; the AI second opinion runs in the background
+        after the plan is published (see _enrich) and is advisory only."""
         inc.severity = a.severity
         if not a.is_genuine:
             if a.asset_id and a.disruption_type == "minor":
@@ -276,14 +282,13 @@ class Orchestrator:
                 wo.id, wo.status = existing.id, existing.status
             telemetry = [f"{e.received_at:%H:%M} health={e.health} status={e.asset_status} {e.fault_code or ''}"
                          for e in self.events if e.asset_id == a.asset_id]
-            wo = await review_triage(self.llm, wo, asset.fault_history, telemetry)
             self.store.work_orders[wo.id] = wo
             self.bus.publish("work_order.created" if not existing else "work_order.updated", wo.model_dump(mode="json"))
             self._audit(inc, "agent:triage", "work_order", work_order=wo.model_dump(mode="json"))
             a.window_end = wo.repair_window_end_p50
 
         impact, effects = analyze(a, self.store)
-        await narrate_impact(self.llm, impact, a)
+        narrate_rules(impact, a)
         self._audit(inc, "agent:impact", "impact_analyzed", summary=impact.summary, source=impact.narrative_source)
         if inc.state != IncidentState.ANALYZED and inc.state in (IncidentState.VERIFIED,):
             self._set_state(inc, IncidentState.ANALYZED, actor="agent:impact", summary=impact.summary)
@@ -291,15 +296,11 @@ class Orchestrator:
         ctx = RecoveryContext(self.store, a, impact, effects, now, wo)
         options = generate_options(ctx)
 
-        def rescore(opt, robustness: float) -> None:
-            score_confidence(ctx, opt, robustness)
-
-        rec_id, rationale = await review_plans(self.llm, options, impact, note, rescore)
-        rank(options)   # confidences may have changed
+        rec_id, rationale = recommend_rules(options)
         version = len(inc.plans) + 1
         plan = PlanVersion(version=version, trigger_event_ids=trigger, assessment=a, impact=impact, work_order=wo,
                            options=options, recommended_option_id=rec_id, recommendation_rationale=rationale,
-                           controller_note=note)
+                           controller_note=note, ai_status="pending" if self.llm.enabled else "off")
         if inc.plans:
             plan.diff_from_previous = self._diff(inc.plans[-1], plan)
         inc.plans.append(plan)
@@ -314,6 +315,107 @@ class Orchestrator:
                                            "options": [{"id": o.id, "code": o.code, "name": o.name,
                                                         "utility": o.utility, "confidence": o.confidence.total}
                                                        for o in options]})
+        if self.llm.enabled:
+            task = asyncio.create_task(self._enrich(inc.id, version), name=f"enrich-{inc.id}-v{version}")
+            self._enrichment.add(task)
+            task.add_done_callback(self._enrichment.discard)
+
+    # ------------------------------------------------------------------ background AI review
+    async def _enrich(self, incident_id: str, version: int) -> None:
+        """Run the AI agents for one plan version in parallel, outside the lock, within a time budget,
+        then apply whatever finished. The controller can decide at any time; nothing here blocks."""
+        inc = self.incidents[incident_id]
+        plan = inc.plans[version - 1]
+        a = plan.assessment.model_copy(deep=True)
+        impact = plan.impact.model_copy(deep=True)
+        options = [o.model_copy(deep=True) for o in plan.options]
+        wo = plan.work_order.model_copy(deep=True) if plan.work_order else None
+        summaries = [f"{e.received_at:%H:%M} {e.kind.value} {e.source} {e.location or ''} {e.asset_id or ''} "
+                     f"{e.service_id or ''} {e.phenomenon or ''} {e.reported_status or ''} {e.reported_delay_min or ''}"
+                     .strip() for e in self.events if e.received_at >= a.window_start - timedelta(hours=2)]
+        history = self.store.assets[wo.asset_id].fault_history if wo else []
+        telemetry = [f"{e.received_at:%H:%M} health={e.health} status={e.asset_status} {e.fault_code or ''}"
+                     for e in self.events if wo and e.asset_id == wo.asset_id]
+        langs = {self.store.passengers[p.passenger_id].language for p in impact.passengers} or {"en"}
+        robustness: dict[str, float] = {}
+
+        jobs = {
+            "detection": asyncio.create_task(verify_detection(self.llm, a, summaries)),
+            "narrative": asyncio.create_task(narrate_impact(self.llm, impact, a)),
+            "plans": asyncio.create_task(review_plans(self.llm, options, impact, plan.controller_note,
+                                                      lambda o, r: robustness.__setitem__(o.code, r))),
+            "templates": asyncio.create_task(comms.build_templates(self.llm, langs, a.reasoning)),
+        }
+        if wo:
+            jobs["triage"] = asyncio.create_task(review_triage(self.llm, wo, history, telemetry))
+        started = utcnow()
+        done, pending = await asyncio.wait(jobs.values(), timeout=self.s.llm_enrich_budget_s)
+        for t in pending:
+            t.cancel()
+        results = {k: t.result() for k, t in jobs.items() if t in done and t.exception() is None}
+
+        async with self.lock:
+            applied = self._apply_enrichment(inc, plan, results, impact, options, robustness)
+            plan.ai_status = "done" if len(applied) == len(jobs) and not pending else "partial"
+            self._audit(inc, "agent:ai-review", "ai_review", version=version, applied=applied,
+                        skipped=sorted(set(jobs) - set(applied)),
+                        seconds=round((utcnow() - started).total_seconds(), 1), notes=plan.ai_notes)
+            self.db.save_incident(inc)
+            self.bus.publish("plan.enriched", {"id": inc.id, "version": version, "status": plan.ai_status,
+                                               "applied": applied, "notes": plan.ai_notes,
+                                               "recommended_option_id": plan.recommended_option_id})
+
+    def _apply_enrichment(self, inc: Incident, plan: PlanVersion, results: dict, impact, options,
+                          robustness: dict[str, float]) -> list[str]:
+        applied: list[str] = []
+        is_open_decision = (inc.state == IncidentState.AWAITING_APPROVAL and plan is inc.current_plan)
+        if "detection" in results:
+            reviewed, note = results["detection"]
+            if reviewed.reasoning_source == "llm":
+                plan.assessment.detection_confidence = reviewed.detection_confidence
+                plan.assessment.reasoning = reviewed.reasoning
+                plan.assessment.reasoning_source = "llm"
+                if note:
+                    plan.ai_notes.append(note)
+                applied.append("detection")
+        if "narrative" in results and impact.narrative_source == "llm":
+            plan.impact.narrative, plan.impact.key_risks = impact.narrative, impact.key_risks
+            plan.impact.narrative_source = "llm"
+            applied.append("narrative")
+        if "triage" in results and plan.work_order:
+            wo = results["triage"]
+            if wo.reasoning_source == "llm":
+                plan.work_order.probable_cause, plan.work_order.parts = wo.probable_cause, wo.parts
+                plan.work_order.reasoning_source = "llm"
+                live = self.store.work_orders.get(plan.work_order.id)
+                if live:
+                    live.probable_cause, live.parts, live.reasoning_source = wo.probable_cause, wo.parts, "llm"
+                    self.bus.publish("work_order.updated", live.model_dump(mode="json"))
+                applied.append("triage")
+        if "plans" in results:
+            rec_id, rationale = results["plans"]
+            by_code = {o.code: o for o in options}
+            for o in plan.options:
+                src = by_code.get(o.code)
+                if src and src.explanation_source == "llm":
+                    o.pros, o.cons, o.explanation, o.explanation_source = src.pros, src.cons, src.explanation, "llm"
+                c = o.confidence
+                c.detection = plan.assessment.detection_confidence
+                if o.code in robustness:
+                    c.model_assessment = round(robustness[o.code], 2)
+                c.total = round(0.30 * c.detection + 0.35 * c.feasibility + 0.20 * c.estimate_certainty
+                                + 0.15 * c.model_assessment, 2)
+            rank(plan.options)
+            # The AI may change the recommendation only while the decision is still open.
+            if is_open_decision and rec_id in {o.id for o in plan.options}:
+                plan.recommended_option_id, plan.recommendation_rationale = rec_id, rationale
+            applied.append("plans")
+        if "templates" in results:
+            templates, source = results["templates"]
+            self.templates[(inc.id, plan.version)] = (templates, source)
+            if any(v == "llm" for v in source.values()):
+                applied.append("templates")
+        return applied
 
     @staticmethod
     def _diff(old: PlanVersion, new: PlanVersion) -> dict:
@@ -385,9 +487,10 @@ class Orchestrator:
             inc.replan_pending = False
             self._set_state(inc, IncidentState.EXECUTING, actor=actor, option=option.code)
 
+            # Messages go out immediately: AI-written templates if the background review produced them,
+            # otherwise the validated built-in templates. Execution never waits on the LLM.
             langs = {self.store.passengers[p.passenger_id].language for p in plan.impact.passengers} or {"en"}
-            context = f"{plan.assessment.reasoning} Chosen recovery: {option.name}."
-            templates, source = await comms.build_templates(self.llm, langs, context)
+            templates, source = self.templates.get((inc.id, plan.version)) or comms.builtin_templates(langs)
             result = self.executor.execute(inc, plan, option, self.effects.get((inc.id, plan.version), {}),
                                            excluded, templates, source, now=self.now())
             self._audit(inc, "system", "executed", **result)
