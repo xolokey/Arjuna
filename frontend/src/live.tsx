@@ -27,6 +27,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const handle = (e: MessageEvent) => {
       try {
         const msg = JSON.parse(e.data) as LiveMessage;
+        if (msg.type === "system.reset") {
+          // Every open tab starts from the clean ops day. Incident pages no longer exist: go to the board.
+          if (window.location.pathname.startsWith("/admin/incidents")) window.location.assign("/admin");
+          else window.location.reload();
+          return;
+        }
         setLast(msg);
         listeners.current.forEach((l) => l(msg));
       } catch { /* ignore malformed frames */ }
@@ -36,7 +42,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       "incident.replan", "incident.escalated", "incident.asset_restored", "plan.proposed", "plan.executed",
       "plan.enriched",
       "work_order.created", "work_order.updated", "task.sent", "task.updated", "task.escalated",
-      "notifications.sent", "offer.accepted", "error",
+      "notifications.sent", "offer.accepted", "error", "system.reset",
     ];
     types.forEach((t) => es.addEventListener(t, handle as EventListener));
     return () => es.close();

@@ -210,12 +210,12 @@ async def test_failover_to_backup_on_rate_limit():
             return '{"is_genuine": true, "confidence_adjustment": 0, "reasoning": "backup"}'
 
     p, b = Primary(), Backup()
-    ft = FailoverTransport(p, b)
+    ft = FailoverTransport([p, b])
     llm = LLMClient(ft, S())
     assert (await llm.json("s", "x", DetectionReview)).reasoning == "backup"
     assert (await llm.json("s", "x", DetectionReview)).reasoning == "backup"
     assert p.calls == 1 and b.calls == 2          # rate-limited primary is rested, not hammered
-    assert llm.status()["failovers"] == 2 and llm.status()["last_provider_used"] == "nvidia"
+    assert llm.status()["failovers"] == 2 and llm.status()["last_provider_used"] == "nvidia:b"
 
 
 def test_compact_shape_is_short():

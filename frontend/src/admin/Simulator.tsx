@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useLiveEvent, useResource } from "../live";
-import { Badge, Button, Card, ErrorBox, cx, hhmm } from "../components/ui";
+import { Badge, Button, Card, ErrorBox, Modal, cx, hhmm } from "../components/ui";
 import type { LiveMessage } from "../types";
 
 // Suggested demo order: each step builds on the previous one.
@@ -23,6 +23,8 @@ export default function Simulator() {
   const [running, setRunning] = useState<string | null>(null);
   const [speed, setSpeed] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => { api.recentEvents(80).then((e) => setEvents(e.reverse())).catch(() => {}); }, []);
   useLiveEvent([""], (m) => setEvents((x) => (x.some((e) => e.seq === m.seq) ? x : [m, ...x].slice(0, 200))));
@@ -39,12 +41,15 @@ export default function Simulator() {
     <div className="grid gap-4 lg:grid-cols-5">
       <div className="space-y-4 lg:col-span-2">
         <Card title="Scenarios" actions={
+          <div className="flex items-center gap-3">
+          <Button size="sm" variant="secondary" onClick={() => setConfirmReset(true)}>Reset simulation</Button>
           <label className="flex items-center gap-2 text-xs text-slate-500">
             Speed
             <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="rounded border border-slate-300 px-1 py-0.5">
               <option value={0.5}>0.5×</option><option value={1}>1×</option><option value={5}>5×</option><option value={50}>instant</option>
             </select>
-          </label>}>
+          </label>
+          </div>}>
           <ErrorBox error={error} />
           <ul className="space-y-2">
             {scenarios.data?.map((s) => (
@@ -85,6 +90,21 @@ export default function Simulator() {
           )}
         </Card>
       </div>
+
+      <Modal open={confirmReset} onClose={() => setConfirmReset(false)} title="Reset the simulation?">
+        <p className="text-sm text-slate-600">
+          Clears all incidents, plans, tasks, messages and rebookings, and restores the original schedule and
+          travellers. The simulation clock restarts. The audit log is kept. All open tabs refresh.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmReset(false)}>Cancel</Button>
+          <Button variant="danger" disabled={resetting} onClick={async () => {
+            setResetting(true); setError(null);
+            try { await api.resetSimulation(); setConfirmReset(false); }
+            catch (e) { setError(e instanceof Error ? e.message : String(e)); setResetting(false); }
+          }}>{resetting ? "Resetting…" : "Reset"}</Button>
+        </div>
+      </Modal>
 
       <Card title="Live event stream" className="lg:col-span-3">
         <ul className="max-h-[75vh] space-y-1 overflow-y-auto font-mono text-xs">

@@ -17,6 +17,14 @@ from .seed import generate
 
 class OpsStore:
     def __init__(self, ops_date: date, seed: int = 42) -> None:
+        self.seed = seed
+        self._load(ops_date, seed)
+
+    def reset(self) -> None:
+        """Regenerate the ops day in place: schedule, bookings, crews, assets; drop all recovery state."""
+        self._load(self.ops_date, self.seed)
+
+    def _load(self, ops_date: date, seed: int) -> None:
         self.ops_date = ops_date
         data = generate(ops_date, seed)
         self.cities: dict[str, City] = data.cities

@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # Optional: "low" makes reasoning models (e.g. gpt-oss on Groq) answer faster. Dropped automatically
     # if the provider rejects it.
     openai_compat_reasoning_effort: Optional[str] = None
+    # More models on the same provider, tried in order before the backup provider. Free tiers limit
+    # tokens per minute per model, so this multiplies capacity. Comma-separated.
+    openai_compat_extra_models: Optional[str] = None
+    # Model (same provider) that writes traveller message templates first: the heaviest AI work,
+    # kept off the reasoning model's rate limit.
+    comms_model: Optional[str] = None
 
     # Optional backup provider (any OpenAI-compatible endpoint), used on rate limits / timeouts / 5xx.
     backup_base_url: Optional[str] = None

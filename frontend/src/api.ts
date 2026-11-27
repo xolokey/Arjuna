@@ -40,6 +40,7 @@ export const api = {
   health: () => req<Health>("/health"),
   scenarios: () => req<{ name: string; description: string }[]>("/scenarios"),
   runScenario: (name: string, speed = 1) => post<unknown>(`/scenarios/${name}/run?speed=${speed}`),
+  resetSimulation: () => post<{ reset: boolean; incidents_cleared: number; queued_events_dropped: number }>("/simulation/reset"),
   recentEvents: (limit = 100) => req<import("./types").LiveMessage[]>(`/events/recent?limit=${limit}`),
 
   incidents: () => req<IncidentSummary[]>("/incidents"),

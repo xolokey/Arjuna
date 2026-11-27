@@ -18,7 +18,7 @@ from .config import Settings, get_settings
 from .domain import Decision, FeedEvent, FeedKind, IncidentState
 from .feeds.scenarios import SCENARIOS, run_scenario
 from .feeds.weather import WeatherPoller
-from .llm.client import build_llm
+from .llm.client import build_comms_llm, build_llm
 from .orchestrator import DecisionError, Orchestrator
 from .persistence import Persistence
 from .store import OpsStore
@@ -39,16 +39,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         store = OpsStore(s.resolved_ops_date(), s.seed)
         bus = EventBus()
         db = Persistence(s.db_path)
-        orch = Orchestrator(store, bus, build_llm(s), db, s)
+        orch = Orchestrator(store, bus, build_llm(s), db, s, comms_llm=build_comms_llm(s))
         orch.start()
         app.state.store, app.state.bus, app.state.orch, app.state.db = store, bus, orch, db
         app.state.background = []
+        app.state.scenario_tasks = set()
         app.state.weather = None
         if s.enable_live_weather:
             app.state.weather = WeatherPoller(store, orch.submit, s.weather_poll_interval_s)
             app.state.background.append(asyncio.create_task(app.state.weather.run()))
         yield
-        for t in app.state.background:
+        for t in [*app.state.background, *app.state.scenario_tasks]:
             t.cancel()
         await orch.stop()
         db.close()
@@ -71,7 +72,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         o = orch(request)
         w = request.app.state.weather
         return {
-            "status": "ok", "llm": o.llm.status(), "queue_depth": o.queue.qsize(), "events_processed": o.processed,
+            "status": "ok", "llm": o.llm.status(),
+            "llm_comms": o.comms_llm.status() if o.comms_llm is not o.llm else None,
+            "queue_depth": o.queue.qsize(), "events_processed": o.processed,
             "processing_errors": o.errors, "subscribers": request.app.state.bus.subscriber_count,
             "sim_clock": o.sim_now.isoformat() if o.sim_now else None,
             "live_weather": None if w is None else {"last_poll": w.last_poll, "last_error": w.last_error},
@@ -126,11 +129,21 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(404, f"unknown scenario {name}")
         o = orch(request)
         task = asyncio.create_task(run_scenario(name, request.app.state.store, o.submit, speed))
-        request.app.state.background.append(task)
+        request.app.state.scenario_tasks.add(task)
+        task.add_done_callback(request.app.state.scenario_tasks.discard)
         if wait:
             await task
             await o.drain()
         return {"scenario": name, "started": True, "completed": wait}
+
+    @app.post("/simulation/reset")
+    async def reset_simulation(request: Request):
+        """Stop running scenarios and start a fresh ops day (same schedule and travellers)."""
+        for t in list(request.app.state.scenario_tasks):
+            t.cancel()
+        await asyncio.gather(*list(request.app.state.scenario_tasks), return_exceptions=True)
+        result = await orch(request).reset()
+        return {"reset": True, **result}
 
     # ---------------------------------------------------------------- incidents
     def _summary(inc) -> dict:

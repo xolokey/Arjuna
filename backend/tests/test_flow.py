@@ -206,3 +206,26 @@ def test_staff_queue_and_traveller_directory(client):
     travellers = client.get("/travellers").json()
     assert travellers and travellers[0]["messages"] >= 1
     assert client.get("/travellers", params={"q": travellers[0]["id"]}).json()[0]["id"] == travellers[0]["id"]
+
+
+def test_reset_gives_a_clean_repeatable_ops_day(client):
+    run(client, "storm_hub")
+    inc = only_incident(client)
+    client.post(f"/incidents/{inc['id']}/decision", json={"type": "approve", "controller": "a"})
+    first = client.get(f"/incidents/{inc['id']}").json()["plans"][0]["impact"]["summary"]
+    assert client.get("/ops/services", params={"status": "cancelled"}).json()
+
+    r = client.post("/simulation/reset")
+    assert r.status_code == 200 and r.json()["incidents_cleared"] == 1
+    assert client.get("/incidents").json() == []
+    assert client.get("/ops/services", params={"status": "cancelled"}).json() == []
+    assert client.get("/ops/work-orders").json() == []
+    assert client.get("/health").json()["sim_clock"] is None
+    assert not [t for t in client.get("/tasks").json()]
+
+    # Same scenario again produces the same impact (deterministic, nothing left over).
+    run(client, "storm_hub")
+    inc2 = only_incident(client)
+    assert inc2["id"] != inc["id"]
+    again = client.get(f"/incidents/{inc2['id']}").json()["plans"][0]["impact"]["summary"]
+    assert again == first

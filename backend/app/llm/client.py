@@ -128,37 +128,40 @@ def _host_label(url: str) -> str:
 
 
 class FailoverTransport:
-    """Try the primary provider; on rate limit / timeout / 5xx use the backup.
+    """Try providers/models in order; on rate limit / timeout / 5xx move to the next.
 
-    A rate-limited provider is skipped until its retry-after has passed, so a
-    burst of calls does not keep hitting the limit.
+    Free tiers limit tokens per minute *per model*, so a chain such as
+    groq:gpt-oss-120b -> groq:gpt-oss-20b -> nvidia multiplies usable capacity.
+    A rate-limited entry is skipped until its retry-after has passed.
     """
 
-    def __init__(self, primary: _Transport, backup: _Transport):
-        self.primary, self.backup = primary, backup
-        self.name = f"{primary.name}+{backup.name}"
-        self.model = f"{primary.model} | backup {backup.model}"
+    def __init__(self, chain: list[_Transport]):
+        self.chain = chain
+        self.name = "+".join(dict.fromkeys(t.name for t in chain))
+        self.model = " > ".join(f"{t.name}:{t.model}" for t in chain)
         self._rest_until: dict[str, float] = {}
         self.last_used: Optional[str] = None
         self.failovers = 0
 
     async def complete(self, system: str, prompt: str) -> str:
-        last: Optional[Exception] = None
-        for i, t in enumerate((self.primary, self.backup)):
-            if time.monotonic() < self._rest_until.get(t.name, 0):
+        errors: list[str] = []
+        for i, t in enumerate(self.chain):
+            key = f"{t.name}:{t.model}"
+            if time.monotonic() < self._rest_until.get(key, 0):
+                errors.append(f"{key} resting after rate limit")
                 continue
             try:
                 out = await t.complete(system, prompt)
-                self.last_used = t.name
-                if i == 1:
+                self.last_used = key
+                if i > 0:
                     self.failovers += 1
                 return out
             except RateLimited as e:
-                self._rest_until[t.name] = time.monotonic() + e.retry_after
-                last = e
+                self._rest_until[key] = time.monotonic() + e.retry_after
+                errors.append(f"{key} rate limited")
             except (httpx.HTTPError, LLMUnavailable) as e:
-                last = e
-        raise LLMUnavailable(f"all providers failed: {last}")
+                errors.append(f"{key} {type(e).__name__} {str(e)[:80]}".strip())
+        raise LLMUnavailable("all providers failed: " + "; ".join(errors))
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
@@ -257,7 +260,7 @@ class LLMClient:
                     last = e
                     break   # transport errors (429, 5xx, timeout): fall back immediately
         self._fail(last)
-        raise LLMUnavailable(str(last))
+        raise LLMUnavailable(f"{type(last).__name__}: {last}")
 
     def _fail(self, err: Exception | None) -> None:
         self.failures += 1
@@ -274,20 +277,40 @@ def _compat(settings: Settings, base: str, key: Optional[str], model: str) -> Op
                                  reasoning_effort=settings.openai_compat_reasoning_effort)
 
 
-def build_llm(settings: Settings) -> LLMClient:
-    t: Optional[_Transport] = None
+def _chain(settings: Settings, first_models: list[str]) -> Optional[_Transport]:
+    """Primary provider with its models in the given order, then the backup provider."""
+    chain: list[_Transport] = []
     if settings.llm_provider == "gemini":
         if not settings.gemini_api_key:
             log.warning("LLM_PROVIDER=gemini but GEMINI_API_KEY missing; running rule-based only")
-        else:
-            t = GeminiTransport(settings.gemini_api_key, settings.gemini_model, settings.llm_timeout_s)
+            return None
+        chain.append(GeminiTransport(settings.gemini_api_key, settings.gemini_model, settings.llm_timeout_s))
     elif settings.llm_provider == "openai_compat":
-        t = _compat(settings, settings.openai_compat_base_url, settings.openai_compat_api_key,
-                    settings.openai_compat_model)
-    if t is not None and settings.backup_base_url and settings.backup_model:
+        for m in dict.fromkeys(first_models):   # de-duplicate, keep order
+            chain.append(_compat(settings, settings.openai_compat_base_url, settings.openai_compat_api_key, m))
+    else:
+        return None
+    if settings.backup_base_url and settings.backup_model:
         backup = OpenAICompatTransport(settings.backup_base_url, settings.backup_api_key, settings.backup_model,
                                        settings.llm_timeout_s)
-        if backup.name == t.name:
+        if backup.name in {t.name for t in chain}:
             backup.name = f"{backup.name}-backup"
-        t = FailoverTransport(t, backup)
-    return LLMClient(t, settings)
+        chain.append(backup)
+    return chain[0] if len(chain) == 1 else FailoverTransport(chain)
+
+
+def _extra_models(settings: Settings) -> list[str]:
+    return [m.strip() for m in (settings.openai_compat_extra_models or "").split(",") if m.strip()]
+
+
+def build_llm(settings: Settings) -> LLMClient:
+    """Reasoning agents: primary model first, then extra models on the same provider, then backup."""
+    return LLMClient(_chain(settings, [settings.openai_compat_model, *_extra_models(settings)]), settings)
+
+
+def build_comms_llm(settings: Settings) -> Optional[LLMClient]:
+    """Message-template writer on its own model (separate per-model rate limit), or None to share."""
+    if settings.llm_provider != "openai_compat" or not settings.comms_model:
+        return None
+    return LLMClient(_chain(settings, [settings.comms_model, settings.openai_compat_model,
+                                       *_extra_models(settings)]), settings)

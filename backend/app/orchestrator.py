@@ -47,8 +47,10 @@ class DecisionError(Exception):
 
 
 class Orchestrator:
-    def __init__(self, store: OpsStore, bus: EventBus, llm: LLMClient, db: Persistence, settings: Settings):
+    def __init__(self, store: OpsStore, bus: EventBus, llm: LLMClient, db: Persistence, settings: Settings,
+                 comms_llm: Optional[LLMClient] = None):
         self.store, self.bus, self.llm, self.db, self.s = store, bus, llm, db, settings
+        self.comms_llm = comms_llm or llm
         self.lock = asyncio.Lock()
         self.queue: asyncio.Queue[FeedEvent] = asyncio.Queue()
         self.incidents: dict[str, Incident] = {}
@@ -344,7 +346,7 @@ class Orchestrator:
             "narrative": asyncio.create_task(narrate_impact(self.llm, impact, a)),
             "plans": asyncio.create_task(review_plans(self.llm, options, impact, plan.controller_note,
                                                       lambda o, r: robustness.__setitem__(o.code, r))),
-            "templates": asyncio.create_task(comms.build_templates(self.llm, langs, a.reasoning)),
+            "templates": asyncio.create_task(comms.build_templates(self.comms_llm, langs, a.reasoning)),
         }
         if wo:
             jobs["triage"] = asyncio.create_task(review_triage(self.llm, wo, history, telemetry))
@@ -497,6 +499,31 @@ class Orchestrator:
             self.bus.publish("plan.executed", {"id": inc.id, "version": plan.version, **result})
             self._set_state(inc, IncidentState.MONITORING, actor="system", **result)
             return inc
+
+    # ------------------------------------------------------------------ simulation reset
+    async def reset(self) -> dict:
+        """Back to a clean ops day: used between demo runs. The audit log in SQLite is kept."""
+        for t in list(self._enrichment):
+            t.cancel()
+        await asyncio.gather(*list(self._enrichment), return_exceptions=True)
+        async with self.lock:
+            dropped = 0
+            while not self.queue.empty():
+                self.queue.get_nowait()
+                self.queue.task_done()
+                dropped += 1
+            closed = len(self.incidents)
+            self.incidents.clear()
+            self.events.clear()
+            self.effects.clear()
+            self.watch_events.clear()
+            self.watch_conf.clear()
+            self.templates.clear()
+            self.sim_now = None
+            self.store.reset()
+            self.bus.publish("system.reset", {"incidents_cleared": closed, "queued_events_dropped": dropped,
+                                              "ops": self.store.stats()})
+            return {"incidents_cleared": closed, "queued_events_dropped": dropped}
 
     # ------------------------------------------------------------------ tasks & offers
     async def ack_task(self, task_id: str, done: bool = False) -> dict:
