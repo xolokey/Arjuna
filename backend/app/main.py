@@ -149,7 +149,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         u = db.find_login(body.email)
         if not u or not u["is_active"] or not verify_password(body.password, u["password_hash"]):
             raise HTTPException(401, "Incorrect email or password")
-        if not u["role"]:
+        # Travellers have no staff role: they may sign in with email + password when linked to a traveller record.
+        if u.get("kind") == "traveller":
+            if not u.get("passenger_id") or u["passenger_id"] not in request.app.state.store.passengers:
+                raise HTTPException(403, "No trip is linked to this account. Sign in with your booking reference.")
+        elif not u["role"]:
             raise HTTPException(403, "This account has no role yet. Ask an administrator.")
         p = Principal(kind=u.get("kind") or kind_for_role(u["role"]), name=u["name"], user_id=u["user_id"],
                       staff_id=u["staff_id"], email=u["email"], role=u["role"], station=u["station"],
@@ -181,7 +185,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {"user": p.public() if p else None, "auth_required": s.auth_required}
 
     @app.get("/auth/demo-accounts")
-    async def demo(request: Request):
+    def demo(request: Request):   # sync: db.demo_accounts() is a blocking query, so run it in the threadpool
         if not s.demo_accounts:
             raise HTTPException(404, "demo accounts are disabled")
         st = request.app.state.store
@@ -548,7 +552,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         for o in st.offers.values():
             if o.passenger_id != passenger_id:
                 continue
-            seats = min((st.services[s].seats_free for s in o.legs), default=0)
+            # A leg cancelled since the offer was made (e.g. by a re-plan) means the option is gone.
+            seats = min((0 if st.services[s].status == "cancelled" else st.services[s].seats_free for s in o.legs), default=0)
             out.append({**o.model_dump(mode="json"), "seats_available": seats})
         return out
 

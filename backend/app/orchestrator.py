@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from datetime import datetime, timedelta
 from typing import Optional
@@ -513,6 +514,7 @@ class Orchestrator:
                 self.queue.task_done()
                 dropped += 1
             closed = len(self.incidents)
+            t0 = time.monotonic()
             self.db.checkpoint()          # persist the outgoing run before memory is cleared
             self.incidents.clear()
             self.events.clear()
@@ -522,8 +524,11 @@ class Orchestrator:
             self.templates.clear()
             self.sim_now = None
             self.db.reset_run(self.store)  # database back to its baseline, new run (earlier runs stay as history)
+            t1 = time.monotonic()
             self.store.reset()             # reload the world (from the database when it is the source)
+            t2 = time.monotonic()
             self.db.after_reset(self.store)
+            log.info("reset timing: flush+baseline %.1fs, reload %.1fs, rebaseline %.1fs", t1 - t0, t2 - t1, time.monotonic() - t2)
             self.bus.publish("system.reset", {"incidents_cleared": closed, "queued_events_dropped": dropped,
                                               "ops": self.store.stats()})
             return {"incidents_cleared": closed, "queued_events_dropped": dropped}

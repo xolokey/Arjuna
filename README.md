@@ -21,23 +21,29 @@ npm install            # first time only
 npm run dev            # http://localhost:5173  (proxies /api to :8000)
 ```
 
-Open http://localhost:5173 and **sign in**. The login page lists one-click demo accounts (password `demo1234`):
-`controller@demo.local`, `technician@demo.local`, and one per staff queue such as `ground_transport.man@demo.local`.
+Open http://localhost:5173 and **sign in**. The login page lists one-click demo accounts from the database's `users`
+table; every account uses the password in `DEMO_PASSWORD` (`Demo-123` in the shared Supabase project), e.g.
+controller `noah.nguyen2@skylink.example`, engineer `jack.kim4@skylink.example`, ground staff (Manchester)
+`isla.jones11@skylink.example`. Travellers can use their account email + password, or booking reference + surname.
+Accounts created only in Supabase Auth (Dashboard → Authentication) are not used: sign-in checks `public.users`.
+(Without Supabase, the built-in demo world uses `controller@demo.local`, `technician@demo.local`, … / `demo1234`.)
 Travellers sign in with a booking reference + surname (examples are listed on the Traveller tab).
 To see the real-time flow, sign in as different people in separate browser profiles or private windows
 (a browser shares one session across its normal tabs).
 
 ### Database and sign-in
 
-- **Persistence**: set `DATABASE_URL` in `backend/.env` to a PostgreSQL database (Supabase: use the **Session pooler**
-  URL; the direct `db.<ref>.supabase.co` host is IPv6-only). On start-up the app creates the schema from
-  `db/schema.sql` if it is missing, applies `backend/app/db/migrations/`, seeds the network/travellers/bookings once
-  per ops day, and reloads the current run. Every change (incidents, plans, options, decisions, tasks,
-  notifications, offers, bookings and seats, work orders, audit) is written through within about half a second.
-  **Simulator → Reset simulation** starts a new run; earlier runs and the append-only audit log stay in the database.
-  Without `DATABASE_URL` (or if it is unreachable) the app runs on a local SQLite file and says so in
-  **Simulator → System**.
-- **Sign-in**: staff and controllers use email + password (`users` + `staff` tables; scrypt hashes). Sessions are
+- **Database (Supabase is the source of truth)**: with `DATA_SOURCE=supabase` the app loads the network, travellers,
+  bookings, crew, reserves and assets from the Supabase `public` schema and writes every operational change back
+  (incidents, plans, options, actions, impact, decisions, tasks, notifications, offers, booking legs/seats, work orders,
+  feed events, audit) within about half a second; a restart resumes the current run. `DATABASE_URL` must be the
+  **Session pooler** string (Dashboard → Connect → Session pooler; URL-encode `@` in the password as `%40`).
+  Schema additions are additive (`backend/app/db/migrations_public/`, applied at start-up). One-off admin:
+  `.venv/bin/python -m app.db.admin status | migrate | hash-passwords | top-up | clear-demo-passwords`.
+  **Reset simulation** restores the database baseline captured on first start and begins a new run; earlier runs and
+  the append-only audit log stay as history. Demo scenarios follow the database's storylines (SIG-204 signal fault,
+  Heathrow thunderstorm, G-DM02 unserviceable, …).
+- **Sign-in**: everyone signs in with their `users` row (email + password, scrypt hash; role from `users`/`staff`). Sessions are
   signed httpOnly cookies; set `SESSION_SECRET` so sessions survive restarts. Each role only sees its own
   workspace: staff their own queue, technicians work orders, travellers their own trip.
 
@@ -69,7 +75,7 @@ exhaust Groq for a minute. Leave about a minute between a rehearsal and the real
 ## Checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q     # 40 tests (2 need TEST_DATABASE_URL: a disposable PostgreSQL)
+cd backend && .venv/bin/python -m pytest -q     # 38 tests (built-in demo world, offline)
 cd frontend && npm run build                     # type-check + production build
 cd frontend && npm run e2e                       # full demo walkthrough in Chrome (needs both servers running;
                                                  # CHROME_PATH=/path/to/chrome if not /usr/bin/google-chrome)

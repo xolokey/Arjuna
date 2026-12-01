@@ -185,7 +185,7 @@ try {
     await trav.getByLabel("Surname").fill(info.passenger.name.split(" ").pop());
     await trav.getByRole("button", { name: "Sign in", exact: true }).click();
     await trav.waitForURL(new RegExp(`/traveller/${pid}`), { timeout: 8000 });
-    const choose = trav.getByRole("button").filter({ hasText: /Choose this|Elegir|Choisir|Auswählen|यह चुनें/ }).first();
+    const choose = trav.locator("button:enabled").filter({ hasText: /Choose this|Elegir|Choisir|Auswählen|यह चुनें/ }).first();
     await choose.waitFor({ timeout: 5000 });
     await choose.click();
     await trav.getByText("self rebooked").waitFor({ timeout: 5000 });
@@ -248,7 +248,12 @@ try {
     await admin.getByRole("button", { name: "Reset", exact: true }).click();
     await staff.waitForLoadState("load");
     await staff.waitForTimeout(1500);
-    await staff.getByText("No tasks for").waitFor({ timeout: 5000 });
+    // A reset first flushes pending writes and restores the database baseline: with a distant database this can
+    // take a minute or more after a full demo run, before tabs reload.
+    await staff.getByText("No tasks for").waitFor({ timeout: 180_000 }).catch(async (e) => {
+      await shot(staff, "fail-staff-after-reset.png", true).catch(() => {});
+      throw e;
+    });
     if ((await api("/incidents")).length) throw new Error("incidents left after reset");
   });
 

@@ -1,5 +1,5 @@
 // Signed-in user (session cookie set by the backend) and route guards.
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { ApiError, api, type User } from "./api";
 
@@ -17,27 +17,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Bumped by every sign-in/out, so a slower /auth/me that was sent earlier can't overwrite a newer session.
+  const gen = useRef(0);
+
   useEffect(() => {
-    api.me().then((r) => setUser(r.user)).catch(() => setUser(null)).finally(() => setLoading(false));
+    const at = gen.current;
+    api.me().then((r) => { if (gen.current === at) setUser(r.user); })
+      .catch(() => { if (gen.current === at) setUser(null); })
+      .finally(() => setLoading(false));
     // Any 401 from the API (session expired / server restarted without SESSION_SECRET) signs the user out.
-    const expired = () => setUser(null);
+    const expired = () => { gen.current++; setUser(null); };
     window.addEventListener("auth:expired", expired);
     return () => window.removeEventListener("auth:expired", expired);
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
     const r = await api.login(email, password);
-    setUser(r.user);
+    gen.current++; setUser(r.user);
     return r.user;
   }, []);
   const travellerLogin = useCallback(async (bookingRef: string, surname: string) => {
     const r = await api.travellerLogin(bookingRef, surname);
-    setUser(r.user);
+    gen.current++; setUser(r.user);
     return r.user;
   }, []);
   const logout = useCallback(async () => {
     await api.logout().catch(() => {});
-    setUser(null);
+    gen.current++; setUser(null);
   }, []);
 
   return <Ctx.Provider value={{ user, loading, login, travellerLogin, logout }}>{children}</Ctx.Provider>;

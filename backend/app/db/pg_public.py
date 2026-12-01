@@ -498,6 +498,18 @@ class SupabasePersistence:
         return rows
 
     # ---------------------------------------------------------------- writer thread
+    @staticmethod
+    def _merge(into: dict, b: dict) -> bool:
+        """Append batch `b` to the not-yet-attempted batch `into`. Every list is rows applied in order (upserts or
+        new rows), so concatenating equals applying both batches in turn; the engine snapshot is newest-wins."""
+        if into.get("_attempts") or into.get("run_id") != b.get("run_id"):
+            return False
+        for k, v in b.items():
+            into[k] = into.get(k, []) + v if isinstance(v, list) else v
+        # Bookings rewrite their legs against the database state, so only the latest itinerary per booking may stay.
+        into["bookings"] = list({r[0]: r for r in into.get("bookings", [])}.values())
+        return True
+
     def _write_loop(self) -> None:
         conn: Optional[psycopg.Connection] = None
         backlog: list[dict] = []
@@ -509,6 +521,19 @@ class SupabasePersistence:
             stop = item is None
             if isinstance(item, dict):
                 backlog.append(item)
+            # Coalesce everything else already queued into one transaction: with a far-away database every
+            # commit costs many round trips, and one batch per 0.3 s of activity would build a backlog of minutes.
+            drained = 0
+            while not stop:
+                try:
+                    nxt = self._q.get_nowait()
+                except queue.Empty:
+                    break
+                drained += 1
+                if nxt is None:
+                    stop = True
+                elif not (backlog and self._merge(backlog[-1], nxt)):
+                    backlog.append(nxt)
             try:
                 while backlog:
                     b = backlog[0]
@@ -540,7 +565,7 @@ class SupabasePersistence:
                     self.last_write = datetime.now(timezone.utc).isoformat()
                     self.last_error = None
             finally:
-                if item != "tick":
+                for _ in range(drained + (item != "tick")):
                     self._q.task_done()
             if stop:
                 if conn is not None:
@@ -736,7 +761,9 @@ class SupabasePersistence:
     # ================================================================== reset: back to the database baseline, new run
     def reset_run(self, store) -> None:
         """Called (synchronously) before the store reloads: finish pending writes, restore the baseline, run N+1."""
+        t0 = time.time()
         self._q.join()
+        log.info("reset: pending writes flushed in %.1fs", time.time() - t0)
         base = self._meta("baseline")
         with self._rlock, self._rconn.transaction():
             c = self._rconn
@@ -744,12 +771,18 @@ class SupabasePersistence:
                 keep = base["legs"]
                 c.execute("UPDATE booking_legs SET status='replaced' WHERE status='confirmed' AND NOT (id = ANY(%s))", (keep,))
                 c.execute("UPDATE booking_legs SET status='confirmed' WHERE id = ANY(%s) AND status <> 'confirmed'", (keep,))
-                with c.cursor() as cur:
-                    cur.executemany("UPDATE services SET estimated_departure=%s, estimated_arrival=%s, status=%s, capacity=%s, "
-                                    "booked_count=%s WHERE id=%s", [r[1:] + r[:1] for r in base["services"]])
-                    cur.executemany("UPDATE bookings SET status=%s WHERE id=%s", [(s, i) for i, s in base["bookings"]])
-                    cur.executemany("UPDATE assets SET health_status=%s WHERE id=%s", [(h, i) for i, h in base["assets"]])
-                    cur.executemany("UPDATE reserve_roster SET status=%s WHERE id=%s", [(s, i) for i, s in base["reserves"]])
+                # One set-based UPDATE per table (the database is remote: a statement per row took ~1 min).
+                cols = lambda rows: [list(col) for col in zip(*rows)]  # noqa: E731  (rows -> column arrays)
+                if base["services"]:
+                    c.execute("UPDATE services s SET estimated_departure=b.dep, estimated_arrival=b.arr, status=b.st, "
+                              "capacity=b.cap, booked_count=b.bk FROM unnest(%s::bigint[], %s::timestamptz[], "
+                              "%s::timestamptz[], %s::text[], %s::int[], %s::int[]) AS b(id, dep, arr, st, cap, bk) "
+                              "WHERE s.id = b.id", cols(base["services"]))
+                for table, col, key in (("bookings", "status", "bookings"), ("assets", "health_status", "assets"),
+                                        ("reserve_roster", "status", "reserves")):
+                    if base[key]:
+                        c.execute(f"UPDATE {table} t SET {col}=b.v FROM unnest(%s::bigint[], %s::text[]) AS b(id, v) "
+                                  f"WHERE t.id = b.id AND t.{col} IS DISTINCT FROM b.v", cols(base[key]))
                 c.execute("UPDATE services SET status='cancelled', booked_count=0 WHERE created_by_incident_id IS NOT NULL")
             self.run_id += 1
             self._set_meta(c.cursor(), "run_id", self.run_id)
