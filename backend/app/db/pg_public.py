@@ -164,7 +164,7 @@ class SupabasePersistence:
                 "    LEFT JOIN locations l ON l.id = s.base_location_id) x "
                 "JOIN users u ON u.id = x.id LEFT JOIN staff s ON s.user_id=u.id "
                 "LEFT JOIN locations l ON l.id = s.base_location_id "
-                "WHERE k IN ('controller@LHR','controller@MAN','engineer@LHR','ground_transport@MAN',"
+                "WHERE k IN ('controller@MAN','engineer@LHR','ground_transport@MAN',"
                 "            'ground_transport@LHR','ground_staff@LHR','ground_staff@MAN') "
                 "ORDER BY k, u.id").fetchall()
             trav = self._rconn.execute(

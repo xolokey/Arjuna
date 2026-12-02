@@ -35,15 +35,13 @@ export default function IncidentBoard() {
         </Link>
       </div>
       <ErrorBox error={error} />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         <Stat icon="flag" label="Awaiting decision" value={decide.length} tone={decide.length ? "amber" : undefined} />
         <Stat icon="bell" label="Escalated" value={all.filter((i) => i.escalated && ACTIVE.has(i.state)).length}
           tone={all.some((i) => i.escalated && ACTIVE.has(i.state)) ? "red" : undefined} />
         <Stat icon="activity" label="Active incidents" value={decide.length + active.length} />
         <Stat icon="users" label="Travellers affected" value={paxAffected} />
         <Stat icon="clock" label="Simulation clock" value={h?.sim_clock ? hhmm(h.sim_clock) : "—"} sub="UTC, ops day" />
-        <Stat icon="cpu" label="AI reasoning" value={h?.llm.provider === "none" ? "Rules" : h?.llm.provider ?? "—"}
-          sub={h ? (h.llm.circuit_open ? "paused after errors" : h.llm.model ? <ModelChain chain={h.llm.model} /> : "no key: rule-based") : undefined} />
       </div>
 
       {all.length === 0 && (
@@ -64,16 +62,6 @@ export default function IncidentBoard() {
       {active.length > 0 && <Section title="In progress" items={active} />}
       {closed.length > 0 && <Section title="Closed" items={closed} muted />}
     </div>
-  );
-}
-
-/** "a > b > c" failover chain → primary model plus a count of backups (full chain on hover). */
-function ModelChain({ chain }: { chain: string }) {
-  const models = chain.split(" > ");
-  return (
-    <span title={chain} className="block truncate">
-      {models[0].split(":").pop()}{models.length > 1 && <span className="text-slate-400"> +{models.length - 1} backup{models.length > 2 ? "s" : ""}</span>}
-    </span>
   );
 }
 

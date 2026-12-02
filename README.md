@@ -23,7 +23,7 @@ npm run dev            # http://localhost:5173  (proxies /api to :8000)
 
 Open http://localhost:5173 and **sign in**. The login page lists one-click demo accounts from the database's `users`
 table; every account uses the password in `DEMO_PASSWORD` (`Demo-123` in the shared Supabase project), e.g.
-controller `noah.nguyen2@skylink.example`, engineer `jack.kim4@skylink.example`, ground staff (Manchester)
+controller `olivia.jones1@skylink.example`, engineer `jack.kim4@skylink.example`, ground staff (Manchester)
 `isla.jones11@skylink.example`. Travellers can use their account email + password, or booking reference + surname.
 Accounts created only in Supabase Auth (Dashboard → Authentication) are not used: sign-in checks `public.users`.
 (Without Supabase, the built-in demo world uses `controller@demo.local`, `technician@demo.local`, … / `demo1234`.)
